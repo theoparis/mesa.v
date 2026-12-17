@@ -253,6 +253,8 @@ pub fn mv_gl_clear(mask u32) {
 		set_gl_error(gl_invalid_operation)
 		return
 	}
+	// Flush pending 3D draws before BLT/CPU clear so ordering is preserved.
+	gen9.flush_render_batch() or {}
 	mut x := 0
 	mut y := 0
 	mut width := rt.width
@@ -490,6 +492,7 @@ pub fn mv_gl_read_pixels(x i32, y i32, width i32, height i32, format u32, typ u3
 		set_gl_error(gl_invalid_value)
 		return
 	}
+	gen9.flush_render_batch() or {}
 	rt.bo.wait(gl_wait_timeout_ns) or {
 		set_gl_error(gl_out_of_memory)
 		return
@@ -541,6 +544,9 @@ pub fn mv_gl_read_pixels(x i32, y i32, width i32, height i32, format u32, typ u3
 
 @[export: 'glFinish']
 pub fn mv_gl_finish() {
+	gen9.flush_render_batch() or {
+		set_gl_error(gl_out_of_memory)
+	}
 	ctx := current_gl_context()
 	if ctx != unsafe { nil } {
 		if rt := current_draw_target(ctx) {
@@ -561,8 +567,9 @@ pub fn mv_gl_finish() {
 
 @[export: 'glFlush']
 pub fn mv_gl_flush() {
-	// Commands are submitted by the entry points that produce them; this is a
-	// no-op until deferred batch submission is added.
+	gen9.flush_render_batch() or {
+		set_gl_error(gl_out_of_memory)
+	}
 }
 
 @[export: 'glColor4f']
@@ -911,8 +918,11 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 			}
 		}
 		gl_texture_swizzle_a {
-			if param == i32(gl_red) && t.hw_format == gen9.surface_format_r8 {
-				t.hw_scs = gen9.scs_rrrr
+			if param == i32(gl_red) {
+				t.swizzle_a_red = true
+				if t.hw_format == gen9.surface_format_r8 {
+					t.hw_scs = gen9.scs_rrrr
+				}
 			}
 		}
 		else {
@@ -998,7 +1008,7 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 	t.pitch = pitch
 	t.bpp = bpp
 	t.hw_format = hw_fmt
-	t.hw_scs = hw_scs
+	t.hw_scs = if hw_fmt == gen9.surface_format_r8 && t.swizzle_a_red { gen9.scs_rrrr } else { hw_scs }
 	t.bo = bo
 	t.has_bo = true
 }
@@ -1042,6 +1052,7 @@ pub fn mv_gl_tex_sub_image_2d(target u32, level i32, xoffset i32, yoffset i32, w
 	if width == 0 || height == 0 {
 		return
 	}
+	gen9.flush_render_batch() or {}
 	t.bo.wait(gl_wait_timeout_ns) or {
 		set_gl_error(gl_out_of_memory)
 		return
@@ -1369,7 +1380,7 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 			}
 		}
 	}
-	gen9.draw_triangles_state(&g_current_display.mgr, rt.bo, u32(rt.width), u32(rt.height), rt.pitch, state, verts) or {
+	gen9.enqueue_triangles_state(&g_current_display.mgr, rt.bo, u32(rt.width), u32(rt.height), rt.pitch, state, verts) or {
 		set_gl_error(gl_out_of_memory)
 	}
 }

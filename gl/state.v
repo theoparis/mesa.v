@@ -52,10 +52,11 @@ mut:
 	hw_scs     u32
 	min_linear bool
 	mag_linear bool
-	clamp_s    bool
-	clamp_t    bool
-	has_bo     bool
-	bo         drm.Buffer
+	clamp_s       bool
+	clamp_t       bool
+	swizzle_a_red bool
+	has_bo        bool
+	bo            drm.Buffer
 }
 
 struct GlVertex {

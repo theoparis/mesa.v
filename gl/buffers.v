@@ -682,12 +682,14 @@ fn expand_lines_or_points(ctx &Context, mode u32, raw []GlVertex) []GlVertex {
 			}
 		}
 		gl_points {
+			px := half_x * 1.2
+			py := half_y * 1.2
 			out = []GlVertex{cap: raw.len * 6}
 			for p in raw {
-				v0 := GlVertex{ ...p, x: p.x - half_x, y: p.y - half_y }
-				v1 := GlVertex{ ...p, x: p.x + half_x, y: p.y - half_y }
-				v2 := GlVertex{ ...p, x: p.x + half_x, y: p.y + half_y }
-				v3 := GlVertex{ ...p, x: p.x - half_x, y: p.y + half_y }
+				v0 := GlVertex{ ...p, x: p.x - px, y: p.y - py }
+				v1 := GlVertex{ ...p, x: p.x + px, y: p.y - py }
+				v2 := GlVertex{ ...p, x: p.x + px, y: p.y + py }
+				v3 := GlVertex{ ...p, x: p.x - px, y: p.y + py }
 				out << v0
 				out << v1
 				out << v2

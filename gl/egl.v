@@ -196,6 +196,7 @@ pub fn mv_egl_terminate(dpy voidptr) u32 {
 	}
 	mut disp := g_display
 	if disp.mgr_valid {
+		gen9.flush_render_batch() or {}
 		gen9.invalidate_shader_cache()
 		disp.mgr.destroy()
 		disp.mgr_valid = false
@@ -677,6 +678,7 @@ pub fn mv_egl_swap_buffers(dpy voidptr, surface voidptr) u32 {
 		set_egl_error(egl_bad_surface)
 		return egl_false
 	}
+	gen9.flush_render_batch() or {}
 	mut s := &Surface(surface)
 	if s.is_window && s.kms != unsafe { nil } {
 		idx := s.back_idx
