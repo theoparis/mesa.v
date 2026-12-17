@@ -25,8 +25,12 @@ struct BoHeader {
 }
 
 fn C.drm_intel_bufmgr_gem_init(fd int, batch_size int) voidptr
+fn C.drm_intel_bufmgr_gem_enable_reuse(bufmgr voidptr)
 fn C.drm_intel_bufmgr_destroy(bufmgr voidptr)
 fn C.drm_intel_bo_alloc(bufmgr voidptr, name &char, size u64, alignment u32) voidptr
+fn C.drm_intel_bo_gem_create_from_prime(bufmgr voidptr, prime_fd int, size int) voidptr
+fn C.drm_intel_bo_gem_export_to_prime(bo voidptr, prime_fd &int) int
+fn C.drm_intel_bo_reference(bo voidptr)
 fn C.drm_intel_bo_unreference(bo voidptr)
 fn C.drm_intel_bo_map(bo voidptr, write_enable int) int
 fn C.drm_intel_bo_unmap(bo voidptr) int
@@ -79,6 +83,7 @@ pub fn new_bufmgr(fd int) !Bufmgr {
 	if ptr == unsafe { nil } {
 		return error('drm: drm_intel_bufmgr_gem_init failed')
 	}
+	C.drm_intel_bufmgr_gem_enable_reuse(ptr)
 	return Bufmgr{ ptr: ptr }
 }
 
@@ -167,6 +172,31 @@ pub fn (b &Buffer) exec(used int, ring u32) ! {
 	if rc != 0 {
 		return error('drm: execbuffer on ring ${ring} failed (${rc})')
 	}
+}
+
+pub fn (m &Bufmgr) import_prime_fd(prime_fd int, size u64) !Buffer {
+	ptr := C.drm_intel_bo_gem_create_from_prime(m.ptr, prime_fd, int(size))
+	if ptr == unsafe { nil } {
+		return error('drm: prime fd import failed (fd=${prime_fd}, size=${size})')
+	}
+	real_size := unsafe { (&BoHeader(ptr)).size }
+	return Buffer{
+		ptr:  ptr
+		size: if real_size > 0 { real_size } else { size }
+	}
+}
+
+pub fn (b &Buffer) export_prime_fd() !int {
+	mut fd := -1
+	rc := C.drm_intel_bo_gem_export_to_prime(b.ptr, &fd)
+	if rc != 0 || fd < 0 {
+		return error('drm: prime fd export failed (${rc})')
+	}
+	return fd
+}
+
+pub fn (b &Buffer) ref() {
+	C.drm_intel_bo_reference(b.ptr)
 }
 
 pub fn (b &Buffer) unref() {

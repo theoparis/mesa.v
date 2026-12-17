@@ -14,6 +14,7 @@ pub const scs_rgba = (u32(7) << 16) | (u32(6) << 19) | (u32(5) << 22) | (u32(4) 
 pub const scs_alpha_from_r = (u32(4) << 16) | (u32(1) << 19) | (u32(1) << 22) | (u32(1) << 25)
 pub const scs_luminance_from_r = (u32(1) << 16) | (u32(4) << 19) | (u32(4) << 22) | (u32(4) << 25)
 pub const scs_red_only = (u32(1) << 16) | (u32(0) << 19) | (u32(0) << 22) | (u32(4) << 25)
+pub const scs_rrrr = (u32(4) << 16) | (u32(4) << 19) | (u32(4) << 22) | (u32(4) << 25)
 
 // Gen9 hardware 3D_Color_Buffer_Blend_Factor encodings.
 pub const blend_one = u32(0x01)
@@ -44,6 +45,7 @@ pub mut:
 pub struct DrawState {
 pub mut:
 	rt_format       u32 = surface_format_rgba8
+	y_flip          bool = true
 	viewport        [4]int
 	scissor_enabled bool
 	scissor         [4]int
@@ -179,14 +181,14 @@ fn make_surface_state(target &drm.Buffer, format u32, width u32, height u32, pit
 	return s
 }
 
-fn clamp_scissor_rect(width u32, height u32, scissor [4]int) (bool, u32, u32, u32, u32) {
+fn clamp_scissor_rect(width u32, height u32, scissor [4]int, y_flip bool) (bool, u32, u32, u32, u32) {
 	if scissor[2] <= 0 || scissor[3] <= 0 {
 		return false, 0, 0, 0, 0
 	}
 	mut x0 := scissor[0]
-	mut y0 := int(height) - (scissor[1] + scissor[3])
+	mut y0 := if y_flip { int(height) - (scissor[1] + scissor[3]) } else { scissor[1] }
 	mut x1 := scissor[0] + scissor[2] - 1
-	mut y1 := int(height) - 1 - scissor[1]
+	mut y1 := if y_flip { int(height) - 1 - scissor[1] } else { scissor[1] + scissor[3] - 1 }
 	if x1 < 0 || y1 < 0 || x0 >= int(width) || y0 >= int(height) {
 		return false, 0, 0, 0, 0
 	}
@@ -222,14 +224,19 @@ fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_m
 	// CC_VIEWPORT at offset 128: min depth 0.0, max depth 1.0.
 	d[32] = fbits(0.0)
 	d[33] = fbits(1.0)
-	// SF_CLIP_VIEWPORT at offset 192: NDC -> screen, Y flipped. The GL
-	// viewport origin is bottom-left; convert it to the surface's top-left.
+	// SF_CLIP_VIEWPORT at offset 192: NDC -> surface coordinates.
+	// Default window/pbuffer surfaces flip Y (GL bottom-left -> top-left scanout);
+	// FBOs map GL y=0 (NDC -1) directly to memory row 0 (matching texture v=0).
 	x0 := f32(state.viewport[0])
-	y0 := f32(height) - (f32(state.viewport[1]) + f32(state.viewport[3]))
+	y0 := if state.y_flip {
+		f32(height) - (f32(state.viewport[1]) + f32(state.viewport[3]))
+	} else {
+		f32(state.viewport[1])
+	}
 	vw := f32(state.viewport[2])
 	vh := f32(state.viewport[3])
 	d[48] = fbits(vw * 0.5)
-	d[49] = fbits(-vh * 0.5)
+	d[49] = fbits(if state.y_flip { -vh * 0.5 } else { vh * 0.5 })
 	d[50] = fbits(1.0)
 	d[51] = fbits(x0 + vw * 0.5)
 	d[52] = fbits(y0 + vh * 0.5)
@@ -352,7 +359,7 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	mut sc_max_x := width - 1
 	mut sc_max_y := height - 1
 	if state.scissor_enabled {
-		ok, sx0, sy0, sx1, sy1 := clamp_scissor_rect(width, height, state.scissor)
+		ok, sx0, sy0, sx1, sy1 := clamp_scissor_rect(width, height, state.scissor, state.y_flip)
 		if !ok {
 			return
 		}
@@ -362,25 +369,11 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 		sc_max_y = sy1
 	}
 
-	// Shader code: VS at offset 0, PS at the next 64-byte boundary.
-	instr_buf := mgr.alloc('mesa-v instructions', 4096, 4096)!
-	defer {
-		instr_buf.unref()
-	}
-	vs := build_vs_kernel()
-	ps := if textured { build_ps_tex_kernel() } else { build_ps_attr_kernel() }
-	mut code := []u32{}
-	for word in vs {
-		code << word
-	}
-	for code.len * 4 % 64 != 0 {
-		code << 0
-	}
-	ps_off := u32(code.len * 4)
-	for word in ps {
-		code << word
-	}
-	instr_buf.write(code.data, u64(code.len * 4))!
+	// Cached static shader instruction BO: VS at offset 0, PS attr and PS tex at
+	// 64-byte aligned offsets. Allocated and uploaded once per bufmgr.
+	cache := get_shader_cache(mgr)!
+	instr_buf := cache.instr_buf
+	ps_off := if textured { cache.ps_tex_off } else { cache.ps_attr_off }
 
 	// Surface state: SS0 (render target) at offset 0, SS1 (texture) at offset 64,
 	// binding table at offset 128.
@@ -418,28 +411,33 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	dyn_buf.write(dyn_words.data, u64(dyn_words.len * 4))!
 
 	// Vertex buffer: vec4 position + vec4 colour + vec4 texcoord(u, v, 0, 1) per vertex (48 bytes).
-	vbo := mgr.alloc('mesa-v vertices', u64(count) * 48, 64)!
+	// Pack directly into mapped GEM memory to avoid an intermediate []u32 allocation and copy.
+	vbo_size := u64(count) * 48
+	vbo := mgr.alloc('mesa-v vertices', vbo_size, 64)!
 	defer {
 		vbo.unref()
 	}
-	mut vwords := []u32{len: count * 12}
-	for i in 0 .. count {
-		v := vertices[i]
-		base := i * 12
-		vwords[base + 0] = fbits(v.x)
-		vwords[base + 1] = fbits(v.y)
-		vwords[base + 2] = fbits(v.z)
-		vwords[base + 3] = fbits(v.w)
-		vwords[base + 4] = fbits(v.r)
-		vwords[base + 5] = fbits(v.g)
-		vwords[base + 6] = fbits(v.b)
-		vwords[base + 7] = fbits(v.a)
-		vwords[base + 8] = fbits(v.u)
-		vwords[base + 9] = fbits(v.v)
-		vwords[base + 10] = fbits(0.0)
-		vwords[base + 11] = fbits(1.0)
+	vptr := vbo.map(true)!
+	unsafe {
+		mut dst := &f32(vptr)
+		for i in 0 .. count {
+			v := vertices[i]
+			base := i * 12
+			dst[base + 0] = v.x
+			dst[base + 1] = v.y
+			dst[base + 2] = v.z
+			dst[base + 3] = v.w
+			dst[base + 4] = v.r
+			dst[base + 5] = v.g
+			dst[base + 6] = v.b
+			dst[base + 7] = v.a
+			dst[base + 8] = v.u
+			dst[base + 9] = v.v
+			dst[base + 10] = 0.0
+			dst[base + 11] = 1.0
+		}
 	}
-	vbo.write(vwords.data, u64(vwords.len * 4))!
+	vbo.unmap()!
 
 	mut b := new_batch(mgr)!
 	defer {
@@ -573,6 +571,68 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	emit_pipe_control(mut b, pc_cs_stall | pc_render_target_cache_flush | pc_dc_flush_enable)
 	b.finish()
 	b.submit()!
+}
+
+struct ShaderCache {
+mut:
+	mgr_ptr     voidptr
+	instr_buf   drm.Buffer
+	ps_attr_off u32
+	ps_tex_off  u32
+	valid       bool
+}
+
+__global g_shader_cache = ShaderCache{}
+
+pub fn invalidate_shader_cache() {
+	if g_shader_cache.valid {
+		g_shader_cache.instr_buf.unref()
+		g_shader_cache = ShaderCache{}
+	}
+}
+
+fn get_shader_cache(mgr &drm.Bufmgr) !&ShaderCache {
+	if g_shader_cache.valid && g_shader_cache.mgr_ptr == mgr.ptr {
+		return &g_shader_cache
+	}
+	if g_shader_cache.valid {
+		g_shader_cache.instr_buf.unref()
+		g_shader_cache = ShaderCache{}
+	}
+	instr_buf := mgr.alloc('mesa-v instructions', 4096, 4096)!
+	vs := build_vs_kernel()
+	ps_attr := build_ps_attr_kernel()
+	ps_tex := build_ps_tex_kernel()
+	mut code := []u32{cap: 256}
+	for word in vs {
+		code << word
+	}
+	for code.len * 4 % 64 != 0 {
+		code << 0
+	}
+	ps_attr_off := u32(code.len * 4)
+	for word in ps_attr {
+		code << word
+	}
+	for code.len * 4 % 64 != 0 {
+		code << 0
+	}
+	ps_tex_off := u32(code.len * 4)
+	for word in ps_tex {
+		code << word
+	}
+	instr_buf.write(code.data, u64(code.len * 4)) or {
+		instr_buf.unref()
+		return err
+	}
+	g_shader_cache = ShaderCache{
+		mgr_ptr:     mgr.ptr
+		instr_buf:   instr_buf
+		ps_attr_off: ps_attr_off
+		ps_tex_off:  ps_tex_off
+		valid:       true
+	}
+	return &g_shader_cache
 }
 
 // Draws the vertices as a triangle list into the linear R8G8B8A8 target with

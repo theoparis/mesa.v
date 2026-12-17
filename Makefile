@@ -54,37 +54,32 @@ probe: $(BUILD)/mvprobe
 
 $(BUILD)/mvprobe: $(PROBE_SRC)
 	@mkdir -p $(BUILD)
-	$(V) -o $@ cmd/mvprobe
+	$(V) $(VFLAGS) -o $@ cmd/mvprobe
 
 display: $(BUILD)/mvdisplay
-
 $(BUILD)/mvdisplay: $(DISPLAY_SRC)
 	@mkdir -p $(BUILD)
-	$(V) -o $@ cmd/mvdisplay
+	$(V) $(VFLAGS) -o $@ cmd/mvdisplay
 
 triangle: $(BUILD)/mvtriangle
-
 $(BUILD)/mvtriangle: $(TRIANGLE_SRC) $(LIBDIR)/libmesa_v.so.0
 	@mkdir -p $(BUILD)
-	$(V) -o $@ cmd/mvtriangle -ldflags "-L$(CURDIR)/$(LIBDIR)"
+	$(V) $(VFLAGS) -o $@ cmd/mvtriangle -ldflags "-L$(CURDIR)/$(LIBDIR)"
 
 gltest: $(BUILD)/mvgltest
-
 $(BUILD)/mvgltest: $(GLTEST_SRC) $(LIBDIR)/libmesa_v.so.0
 	@mkdir -p $(BUILD)
-	$(V) -o $@ cmd/mvgltest -ldflags "-L$(CURDIR)/$(LIBDIR)"
+	$(V) $(VFLAGS) -o $@ cmd/mvgltest -ldflags "-L$(CURDIR)/$(LIBDIR)"
 
 textest: $(BUILD)/mvtextest
-
 $(BUILD)/mvtextest: $(TEXTEST_SRC) $(LIBDIR)/libmesa_v.so.0
 	@mkdir -p $(BUILD)
-	$(V) -o $@ cmd/mvtextest -ldflags "-L$(CURDIR)/$(LIBDIR)"
+	$(V) $(VFLAGS) -o $@ cmd/mvtextest -ldflags "-L$(CURDIR)/$(LIBDIR)"
 
 con: $(BUILD)/mvcon
-
 $(BUILD)/mvcon: $(CON_SRC) $(LIBDIR)/libmesa_v.so.0
 	@mkdir -p $(BUILD)
-	$(V) -o $@ cmd/mvcon -ldflags "-L$(CURDIR)/$(LIBDIR)"
+	$(V) $(VFLAGS) -o $@ cmd/mvcon -ldflags "-L$(CURDIR)/$(LIBDIR)"
 
 remote-probe: $(BUILD)/mvprobe
 	scp -q $(BUILD)/mvprobe $(REMOTE):/tmp/mvprobe

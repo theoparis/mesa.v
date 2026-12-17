@@ -44,15 +44,6 @@ pub fn mv_egl_stub_create_fence_sync_nv(p0 voidptr, p1 u32, p2 i32) voidptr {
 	return unsafe { nil }
 }
 
-@[export: 'eglCreateImage']
-pub fn mv_egl_stub_create_image(p0 voidptr, p1 voidptr, p2 u32, p3 voidptr, p4 u32) voidptr {
-	return unsafe { nil }
-}
-
-@[export: 'eglCreateImageKHR']
-pub fn mv_egl_stub_create_image_khr(p0 voidptr, p1 voidptr, p2 u32, p3 voidptr, p4 i32) voidptr {
-	return unsafe { nil }
-}
 
 @[export: 'eglCreateNativeClientBufferANDROID']
 pub fn mv_egl_stub_create_native_client_buffer_android(p0 i32) voidptr {
@@ -139,15 +130,6 @@ pub fn mv_egl_stub_debug_message_control_khr(p0 voidptr, p1 u32) i32 {
 	return i32(0)
 }
 
-@[export: 'eglDestroyImage']
-pub fn mv_egl_stub_destroy_image(p0 voidptr, p1 voidptr) u32 {
-	return u32(0)
-}
-
-@[export: 'eglDestroyImageKHR']
-pub fn mv_egl_stub_destroy_image_khr(p0 voidptr, p1 voidptr) u32 {
-	return u32(0)
-}
 
 @[export: 'eglDestroyStreamKHR']
 pub fn mv_egl_stub_destroy_stream_khr(p0 voidptr, p1 voidptr) u32 {
@@ -174,15 +156,6 @@ pub fn mv_egl_stub_dup_native_fence_fdandroid(p0 voidptr, p1 voidptr) i32 {
 	return i32(0)
 }
 
-@[export: 'eglExportDMABUFImageMESA']
-pub fn mv_egl_stub_export_dmabufimage_mesa(p0 voidptr, p1 voidptr, p2 u32, p3 i32, p4 i32) u32 {
-	return u32(0)
-}
-
-@[export: 'eglExportDMABUFImageQueryMESA']
-pub fn mv_egl_stub_export_dmabufimage_query_mesa(p0 voidptr, p1 voidptr, p2 u32, p3 u32, p4 u64) u32 {
-	return u32(0)
-}
 
 @[export: 'eglExportDRMImageMESA']
 pub fn mv_egl_stub_export_drmimage_mesa(p0 voidptr, p1 voidptr, p2 i32, p3 i32, p4 i32) u32 {

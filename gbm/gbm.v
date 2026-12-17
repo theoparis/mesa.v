@@ -27,6 +27,7 @@ fn C.free(ptr voidptr)
 fn C.drmCloseBufferHandle(fd int, handle u32) int
 
 fn C.drm_intel_bufmgr_gem_init(fd int, batch_size int) voidptr
+fn C.drm_intel_bufmgr_gem_enable_reuse(bufmgr voidptr)
 fn C.drm_intel_bufmgr_destroy(bufmgr voidptr)
 fn C.drm_intel_bo_alloc(bufmgr voidptr, name &char, size u64, alignment u32) voidptr
 fn C.drm_intel_bo_unreference(bo voidptr)
@@ -407,6 +408,7 @@ pub fn gbm_create_device(fd int) voidptr {
 	if bufmgr == unsafe { nil } {
 		return unsafe { nil }
 	}
+	C.drm_intel_bufmgr_gem_enable_reuse(bufmgr)
 	mut d := new_device()
 	d.magic = device_magic
 	d.fd = fd

@@ -391,7 +391,7 @@ fn tex2_upload_rgba(mut t &Texture, width int, height int, data voidptr) {
 			C.memset(mapped, 0, size)
 		}
 	} else {
-		upload_tex_rows(mapped, pitch, 0, 0, width, height, bpp, 4, data)
+		upload_tex_rows(mapped, pitch, 0, 0, width, height, bpp, 4, 0, data)
 	}
 	bo.unmap() or {
 		bo.unref()
@@ -461,7 +461,7 @@ pub fn mv_gl_tex_image1_d(target u32, level i32, internalformat i32, width i32, 
 			C.memset(mapped, 0, size)
 		}
 	} else {
-		upload_tex_rows(mapped, pitch, 0, 0, int(width), 1, bpp, ctx.unpack_alignment, data)
+		upload_tex_rows(mapped, pitch, 0, 0, int(width), 1, bpp, ctx.unpack_alignment, 0, data)
 	}
 	bo.unmap() or {
 		bo.unref()
@@ -525,7 +525,7 @@ pub fn mv_gl_tex_sub_image1_d(target u32, level i32, xoffset i32, width i32, for
 		set_gl_error(gl_out_of_memory)
 		return
 	}
-	upload_tex_rows(mapped, t.pitch, int(xoffset), 0, int(width), 1, bpp, ctx.unpack_alignment, data)
+	upload_tex_rows(mapped, t.pitch, int(xoffset), 0, int(width), 1, bpp, ctx.unpack_alignment, 0, data)
 	t.bo.unmap() or {
 		set_gl_error(gl_out_of_memory)
 	}
@@ -766,7 +766,7 @@ pub fn mv_gl_copy_tex_sub_image2_d(target u32, level i32, xoffset i32, yoffset i
 		set_gl_error(gl_out_of_memory)
 		return
 	}
-	upload_tex_rows(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), 4, 4, unsafe { rect.data })
+	upload_tex_rows(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), 4, 4, 0, unsafe { rect.data })
 	t.bo.unmap() or {
 		set_gl_error(gl_out_of_memory)
 	}
@@ -828,7 +828,7 @@ pub fn mv_gl_copy_tex_sub_image1_d(target u32, level i32, xoffset i32, x i32, y 
 		set_gl_error(gl_out_of_memory)
 		return
 	}
-	upload_tex_rows(mapped, t.pitch, int(xoffset), 0, int(width), 1, 4, 4, unsafe { rect.data })
+	upload_tex_rows(mapped, t.pitch, int(xoffset), 0, int(width), 1, 4, 4, 0, unsafe { rect.data })
 	t.bo.unmap() or {
 		set_gl_error(gl_out_of_memory)
 	}

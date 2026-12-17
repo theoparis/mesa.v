@@ -82,6 +82,85 @@ fn identity_mat4() [16]f32 {
 }
 
 @[heap]
+struct Framebuffer {
+mut:
+	id           u32
+	color_tex_id u32
+}
+
+@[heap]
+struct BufferObject {
+mut:
+	id       u32
+	data     []u8
+	mapped   bool
+	map_off  int
+	map_len  int
+}
+
+struct VertexAttribState {
+mut:
+	enabled    bool
+	size       i32 = 4
+	typ        u32 = 0x1406 // GL_FLOAT
+	normalized bool
+	stride     i32
+	ptr        voidptr
+	vbo_id     u32
+	divisor    u32
+}
+
+@[heap]
+struct VertexArrayObject {
+mut:
+	id      u32
+	attribs [16]VertexAttribState
+	ebo_id  u32
+}
+
+@[heap]
+struct ShaderObject {
+mut:
+	id       u32
+	typ      u32
+	source   string
+	compiled bool
+	log      string
+}
+
+struct UniformValue {
+mut:
+	name  string
+	loc   i32
+	fvals [16]f32
+	ivals [4]i32
+	count int
+}
+
+@[heap]
+struct ProgramObject {
+mut:
+	id             u32
+	vs_id          u32
+	fs_id          u32
+	vs_src         string
+	fs_src         string
+	linked         bool
+	log            string
+	attrib_locs    map[string]u32
+	uniform_locs   map[string]i32
+	uniforms       map[i32]&UniformValue
+	next_uniform   i32 = 1
+	uses_texture      bool
+	solid_fg_loc      i32 = -1
+	v_matrix_loc      i32 = -1
+	fill_offset_loc   i32 = -1
+	fill_size_inv_loc i32 = -1
+	sampler_loc       i32 = -1
+	atlas_dim_inv     f32 = 1.0
+}
+
+@[heap]
 struct Context {
 mut:
 	viewport [4]int
@@ -92,9 +171,35 @@ mut:
 	blend_src            u32
 	blend_dst            u32
 	texture_2d_enabled   bool
+	active_tex_unit      int
+	bound_textures_2d    [8]u32
 	bound_texture_2d     u32
 	next_texture_id      u32
 	textures             map[u32]&Texture
+	// FBOs
+	next_fbo_id          u32 = 1
+	bound_draw_fbo       u32
+	bound_read_fbo       u32
+	fbos                 map[u32]&Framebuffer
+	// VBOs / VAOs
+	next_buffer_id       u32 = 1
+	bound_array_buf      u32
+	bound_element_buf    u32
+	bound_pixel_pack     u32
+	bound_pixel_unpack   u32
+	buffers              map[u32]&BufferObject
+	next_vao_id          u32 = 1
+	bound_vao            u32
+	vaos                 map[u32]&VertexArrayObject
+	default_vao          &VertexArrayObject = unsafe { nil }
+	// Shaders / Programs
+	next_shader_id       u32 = 1
+	shaders              map[u32]&ShaderObject
+	programs             map[u32]&ProgramObject
+	current_program      u32
+	color_mask           [4]bool = [true, true, true, true]!
+	unpack_row_length    int
+	pack_row_length      int
 	clear_color          [4]f32
 	color                [4]f32
 	texcoord             [2]f32
@@ -134,6 +239,17 @@ fn new_gl_context() &Context {
 		blend_dst:        gen9.blend_zero
 		next_texture_id:  1
 		textures:         map[u32]&Texture{}
+		next_fbo_id:      1
+		fbos:             map[u32]&Framebuffer{}
+		next_buffer_id:   1
+		buffers:          map[u32]&BufferObject{}
+		next_vao_id:      1
+		vaos:             map[u32]&VertexArrayObject{}
+		default_vao:      &VertexArrayObject{ id: 0 }
+		next_shader_id:   1
+		shaders:          map[u32]&ShaderObject{}
+		programs:         map[u32]&ProgramObject{}
+		color_mask:       [true, true, true, true]!
 		pack_alignment:   4
 		unpack_alignment: 4
 		matrix_mode:      0x1700 // GL_MODELVIEW

@@ -1,6 +1,7 @@
 module gl
 
 import drm
+import intel.gen9
 
 #flag -ldl
 #include <dlfcn.h>
@@ -195,6 +196,7 @@ pub fn mv_egl_terminate(dpy voidptr) u32 {
 	}
 	mut disp := g_display
 	if disp.mgr_valid {
+		gen9.invalidate_shader_cache()
 		disp.mgr.destroy()
 		disp.mgr_valid = false
 	}
@@ -236,7 +238,7 @@ fn display_ready(dpy voidptr) bool {
 }
 
 const egl_extensions_client = c'EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm'
-const egl_extensions_display = c'EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import'
+const egl_extensions_display = c'EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import EGL_MESA_image_dma_buf_export'
 
 @[export: 'eglQueryString']
 pub fn mv_egl_query_string(dpy voidptr, name i32) &char {
