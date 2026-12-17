@@ -8,10 +8,12 @@ LIB_SRC := $(wildcard drm/*.v intel/gen9/*.v gl/*.v)
 PROBE_SRC := $(wildcard cmd/mvprobe/*.v) $(LIB_SRC)
 GLTEST_SRC := $(wildcard cmd/mvgltest/*.v) $(LIB_SRC)
 TRIANGLE_SRC := $(wildcard cmd/mvtriangle/*.v) $(LIB_SRC)
+DISPLAY_SRC := $(wildcard cmd/mvdisplay/*.v)
+DURATION ?= 10
 
-.PHONY: all lib probe gltest triangle remote-probe remote-gl remote-triangle remote-test clean
+.PHONY: all lib probe gltest triangle display remote-probe remote-gl remote-triangle remote-display remote-test clean
 
-all: probe gltest triangle
+all: probe gltest triangle display
 
 lib: $(LIBDIR)/libmesa_v.so.0
 
@@ -29,6 +31,12 @@ probe: $(BUILD)/mvprobe
 $(BUILD)/mvprobe: $(PROBE_SRC)
 	@mkdir -p $(BUILD)
 	$(V) -o $@ cmd/mvprobe
+
+display: $(BUILD)/mvdisplay
+
+$(BUILD)/mvdisplay: $(DISPLAY_SRC)
+	@mkdir -p $(BUILD)
+	$(V) -o $@ cmd/mvdisplay
 
 triangle: $(BUILD)/mvtriangle
 
@@ -60,6 +68,15 @@ remote-triangle: $(BUILD)/mvtriangle $(LIBDIR)/libmesa_v.so.0
 		tar -C /tmp/mesav-triangle -xzf /tmp/mesav-triangle.tgz && cd /tmp/mesav-triangle && \
 		LD_LIBRARY_PATH=/tmp/mesav-triangle/lib ./mvtriangle'
 	scp -q $(REMOTE):/tmp/mvtriangle.ppm $(BUILD)/mvtriangle.ppm
+
+# Temporary KMS modeset; restores the previous display on normal exit or SIGINT/SIGTERM.
+remote-display: $(BUILD)/mvtriangle $(BUILD)/mvdisplay $(LIBDIR)/libmesa_v.so.0
+	tar -C $(BUILD) -czf $(BUILD)/mesav-display.tgz lib mvtriangle mvdisplay
+	scp -q $(BUILD)/mesav-display.tgz $(REMOTE):/tmp/mesav-display.tgz
+	ssh $(REMOTE) 'mkdir -p /tmp/mesav-display && \
+		tar -C /tmp/mesav-display -xzf /tmp/mesav-display.tgz && cd /tmp/mesav-display && \
+		LD_LIBRARY_PATH=/tmp/mesav-display/lib ./mvtriangle && \
+		./mvdisplay /tmp/mvtriangle.ppm $(DURATION)'
 
 remote-test: remote-probe remote-gl remote-triangle
 

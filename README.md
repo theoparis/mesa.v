@@ -48,6 +48,7 @@ make lib      # builds only the shared library
 make probe    # builds the low-level GPU probe
 make gltest   # builds the EGL/OpenGL probe
 make triangle # builds the triangle demo
+make display  # builds the timed KMS presenter
 ```
 
 ## Run on the i915 host
@@ -56,8 +57,17 @@ make triangle # builds the triangle demo
 make remote-probe
 make remote-gl
 make remote-triangle   # also copies /tmp/mvtriangle.ppm to build/mvtriangle.ppm
+make remote-display DURATION=10 # render, display temporarily, then restore
 make remote-test REMOTE=user@host
 ```
+
+`remote-display` temporarily replaces the current scanout using the primary DRM
+node, then restores it after the requested number of seconds. The user needs
+access to `/dev/dri/card0` and DRM master; stop any compositor first. The
+presenter stretches the demo's PPM output to the full display, so this is not
+yet an EGL window surface or zero-copy presentation. Duration must be greater
+than zero and at most 300 seconds. SIGINT and SIGTERM request restoration;
+SIGKILL, power loss, or a failed restore cannot be handled by the presenter.
 
 ## Layout
 
@@ -68,6 +78,7 @@ gl/             EGL and OpenGL entry points
 cmd/mvprobe/    kernel/GPU bring-up probe
 cmd/mvgltest/   EGL/OpenGL clear/readback probe
 cmd/mvtriangle/ GPU triangle demo
+cmd/mvdisplay/  timed KMS image presenter
 ```
 
 ## Current GL limits
@@ -80,7 +91,8 @@ cmd/mvtriangle/ GPU triangle demo
   `glScissor`/`GL_SCISSOR_TEST` still apply only to `glClear` (BLT), not to
   3D primitives.
 - `glClear` is synchronous and still uses the BLT ring.
-- No textures, shaders, VBOs/VAOs, indexed draws, or presentation (GLX/KMS).
+- No textures, shaders, VBOs/VAOs, indexed draws, EGL window surfaces, or GLX.
+  KMS presentation is currently a separate image-copy demo.
 
 ## Next milestones
 
