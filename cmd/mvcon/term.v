@@ -958,8 +958,12 @@ pub fn (mut t Terminal) feed(data []u8) {
 fn decode_utf8(buf [4]u8, n int) rune {
 	return match n {
 		2 { rune(((u32(buf[0]) & 0x1f) << 6) | (u32(buf[1]) & 0x3f)) }
-		3 { rune(((u32(buf[0]) & 0x0f) << 12) | ((u32(buf[1]) & 0x3f) << 6) | (u32(buf[2]) & 0x3f)) }
-		4 { rune(((u32(buf[0]) & 0x07) << 18) | ((u32(buf[1]) & 0x3f) << 12) | ((u32(buf[2]) & 0x3f) << 6) | (u32(buf[3]) & 0x3f)) }
+		3 {
+			rune(((u32(buf[0]) & 0x0f) << 12) | ((u32(buf[1]) & 0x3f) << 6) | (u32(buf[2]) & 0x3f))
+		}
+		4 {
+			rune(((u32(buf[0]) & 0x07) << 18) | ((u32(buf[1]) & 0x3f) << 12) | ((u32(buf[2]) & 0x3f) << 6) | (u32(buf[3]) & 0x3f))
+		}
 		else { `\ufffd` }
 	}
 }

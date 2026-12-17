@@ -48,6 +48,7 @@ const drm_ioctl_prime_handle_to_fd = u64(0xc00c642d)
 const drm_cloexec_flag = u32(0x80000)
 
 fn C.drmIoctl(fd int, request u64, arg voidptr) int
+
 const egl_linux_drm_fourcc_ext = i32(0x3271)
 const egl_dma_buf_plane0_fd_ext = i32(0x3272)
 const egl_dma_buf_plane0_offset_ext = i32(0x3273)

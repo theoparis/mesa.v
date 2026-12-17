@@ -24,21 +24,21 @@ struct PendingReloc {
 
 struct RenderBatch {
 mut:
-	active         bool
-	mgr_ptr        voidptr
-	mgr            &drm.Bufmgr = unsafe { nil }
-	batch          Batch
-	surf_buf       drm.Buffer
-	surf_data      []u32
-	surf_relocs    []Reloc
-	dyn_buf        drm.Buffer
-	dyn_data       []u32
-	vbo_buf        drm.Buffer
-	vbo_ptr        voidptr
-	vbo_used       u64
-	held_bos       []&drm.Buffer // heap-allocated refs kept alive until flush completes
-	draw_count     int
-	last_rt_ptr    voidptr
+	active      bool
+	mgr_ptr     voidptr
+	mgr         &drm.Bufmgr = unsafe { nil }
+	batch       Batch
+	surf_buf    drm.Buffer
+	surf_data   []u32
+	surf_relocs []Reloc
+	dyn_buf     drm.Buffer
+	dyn_data    []u32
+	vbo_buf     drm.Buffer
+	vbo_ptr     voidptr
+	vbo_used    u64
+	held_bos    []&drm.Buffer // heap-allocated refs kept alive until flush completes
+	draw_count  int
+	last_rt_ptr voidptr
 }
 
 __global g_render_batch = RenderBatch{}

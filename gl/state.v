@@ -43,15 +43,15 @@ fn (s &Surface) active_buffer() &drm.Buffer {
 @[heap]
 struct Texture {
 mut:
-	id         u32
-	width      int
-	height     int
-	pitch      u32
-	bpp        u32
-	hw_format  u32
-	hw_scs     u32
-	min_linear bool
-	mag_linear bool
+	id            u32
+	width         int
+	height        int
+	pitch         u32
+	bpp           u32
+	hw_format     u32
+	hw_scs        u32
+	min_linear    bool
+	mag_linear    bool
 	clamp_s       bool
 	clamp_t       bool
 	swizzle_a_red bool
@@ -77,10 +77,22 @@ pub mut:
 
 fn identity_mat4() [16]f32 {
 	return [
-		f32(1), 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		0, 0, 0, 1,
+		f32(1),
+		0,
+		0,
+		0,
+		0,
+		1,
+		0,
+		0,
+		0,
+		0,
+		1,
+		0,
+		0,
+		0,
+		0,
+		1,
 	]!
 }
 
@@ -94,11 +106,11 @@ mut:
 @[heap]
 struct BufferObject {
 mut:
-	id       u32
-	data     []u8
-	mapped   bool
-	map_off  int
-	map_len  int
+	id      u32
+	data    []u8
+	mapped  bool
+	map_off int
+	map_len int
 }
 
 struct VertexAttribState {
@@ -143,17 +155,17 @@ mut:
 @[heap]
 struct ProgramObject {
 mut:
-	id             u32
-	vs_id          u32
-	fs_id          u32
-	vs_src         string
-	fs_src         string
-	linked         bool
-	log            string
-	attrib_locs    map[string]u32
-	uniform_locs   map[string]i32
-	uniforms       map[i32]&UniformValue
-	next_uniform   i32 = 1
+	id                u32
+	vs_id             u32
+	fs_id             u32
+	vs_src            string
+	fs_src            string
+	linked            bool
+	log               string
+	attrib_locs       map[string]u32
+	uniform_locs      map[string]i32
+	uniforms          map[i32]&UniformValue
+	next_uniform      i32 = 1
 	uses_texture      bool
 	solid_fg_loc      i32 = -1
 	v_matrix_loc      i32 = -1
@@ -184,58 +196,58 @@ mut:
 	next_texture_id      u32
 	textures             map[u32]&Texture
 	// FBOs
-	next_fbo_id          u32 = 1
-	bound_draw_fbo       u32
-	bound_read_fbo       u32
-	fbos                 map[u32]&Framebuffer
+	next_fbo_id    u32 = 1
+	bound_draw_fbo u32
+	bound_read_fbo u32
+	fbos           map[u32]&Framebuffer
 	// VBOs / VAOs
-	next_buffer_id       u32 = 1
-	bound_array_buf      u32
-	bound_element_buf    u32
-	bound_pixel_pack     u32
-	bound_pixel_unpack   u32
-	buffers              map[u32]&BufferObject
-	next_vao_id          u32 = 1
-	bound_vao            u32
-	vaos                 map[u32]&VertexArrayObject
-	default_vao          &VertexArrayObject = unsafe { nil }
+	next_buffer_id     u32 = 1
+	bound_array_buf    u32
+	bound_element_buf  u32
+	bound_pixel_pack   u32
+	bound_pixel_unpack u32
+	buffers            map[u32]&BufferObject
+	next_vao_id        u32 = 1
+	bound_vao          u32
+	vaos               map[u32]&VertexArrayObject
+	default_vao        &VertexArrayObject = unsafe { nil }
 	// Shaders / Programs
-	next_shader_id       u32 = 1
-	shaders              map[u32]&ShaderObject
-	programs             map[u32]&ProgramObject
-	current_program      u32
-	color_mask           [4]bool = [true, true, true, true]!
-	unpack_row_length    int
-	pack_row_length      int
-	clear_color          [4]f32
-	color                [4]f32
-	texcoord             [2]f32
-	pack_alignment       int
-	unpack_alignment     int
-	matrix_mode          u32
-	modelview            [16]f32
-	projection           [16]f32
-	mv_stack             [][16]f32
-	proj_stack           [][16]f32
-	va_vertex_enabled    bool
-	va_vertex_size       i32
-	va_vertex_type       u32
-	va_vertex_stride     i32
-	va_vertex_ptr        voidptr
-	va_color_enabled     bool
-	va_color_size        i32
-	va_color_type        u32
-	va_color_stride      i32
-	va_color_ptr         voidptr
-	va_texcoord_enabled  bool
-	va_texcoord_size     i32
-	va_texcoord_type     u32
-	va_texcoord_stride   i32
-	va_texcoord_ptr      voidptr
-	last_error           u32
-	begin_mode           u32
-	in_begin             bool
-	vertices             []GlVertex
+	next_shader_id      u32 = 1
+	shaders             map[u32]&ShaderObject
+	programs            map[u32]&ProgramObject
+	current_program     u32
+	color_mask          [4]bool = [true, true, true, true]!
+	unpack_row_length   int
+	pack_row_length     int
+	clear_color         [4]f32
+	color               [4]f32
+	texcoord            [2]f32
+	pack_alignment      int
+	unpack_alignment    int
+	matrix_mode         u32
+	modelview           [16]f32
+	projection          [16]f32
+	mv_stack            [][16]f32
+	proj_stack          [][16]f32
+	va_vertex_enabled   bool
+	va_vertex_size      i32
+	va_vertex_type      u32
+	va_vertex_stride    i32
+	va_vertex_ptr       voidptr
+	va_color_enabled    bool
+	va_color_size       i32
+	va_color_type       u32
+	va_color_stride     i32
+	va_color_ptr        voidptr
+	va_texcoord_enabled bool
+	va_texcoord_size    i32
+	va_texcoord_type    u32
+	va_texcoord_stride  i32
+	va_texcoord_ptr     voidptr
+	last_error          u32
+	begin_mode          u32
+	in_begin            bool
+	vertices            []GlVertex
 }
 
 fn new_gl_context() &Context {

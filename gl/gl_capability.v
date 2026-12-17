@@ -212,9 +212,9 @@ fn cap_state() &CapState {
 			color_tables:    map[u32]&CapColorTable{}
 			proxy_tables:    map[u32]&CapColorTable{}
 			convolutions:    map[u32]&CapConvolution{}
-			histogram:       &CapHistogram{format: gl_rgba}
-			proxy_histogram: &CapHistogram{format: gl_rgba}
-			minmax:          &CapMinmax{format: gl_rgba, min_v: [f32(1), 1, 1, 1]!}
+			histogram:       &CapHistogram{ format: gl_rgba }
+			proxy_histogram: &CapHistogram{ format: gl_rgba }
+			minmax:          &CapMinmax{ format: gl_rgba, min_v: [f32(1), 1, 1, 1]! }
 		}
 	}
 	return g_cap_state
@@ -388,7 +388,8 @@ fn cap_eval_vertex1(mut st CapState, ctx &Context, u f64) GlVertex {
 	mut col := ctx.color
 	if cap_map1_en(st, cap_gl_map1_color_4) {
 		res := cap_eval_target_1d(mut st, cap_gl_map1_color_4, u)
-		col = [clamp_unit(f32(res[0])), clamp_unit(f32(res[1])), clamp_unit(f32(res[2])), clamp_unit(f32(res[3]))]!
+		col = [clamp_unit(f32(res[0])), clamp_unit(f32(res[1])), clamp_unit(f32(res[2])),
+			clamp_unit(f32(res[3]))]!
 	}
 	mut tc := ctx.texcoord
 	if cap_map1_en(st, cap_gl_map1_texture_coord_4) {
@@ -434,7 +435,8 @@ fn cap_eval_vertex2(mut st CapState, ctx &Context, u f64, v f64) GlVertex {
 	mut col := ctx.color
 	if cap_map2_en(st, cap_gl_map2_color_4) {
 		res := cap_eval_target_2d(mut st, cap_gl_map2_color_4, u, v)
-		col = [clamp_unit(f32(res[0])), clamp_unit(f32(res[1])), clamp_unit(f32(res[2])), clamp_unit(f32(res[3]))]!
+		col = [clamp_unit(f32(res[0])), clamp_unit(f32(res[1])), clamp_unit(f32(res[2])),
+			clamp_unit(f32(res[3]))]!
 	}
 	mut tc := ctx.texcoord
 	if cap_map2_en(st, cap_gl_map2_texture_coord_4) {
@@ -1725,8 +1727,14 @@ fn cap_read_fb_rgba(x int, y int, w int, h int) ?[]f32 {
 fn cap_color_table_target(target u32) ?bool {
 	// Returns false for real targets and true for proxy targets.
 	return match target {
-		cap_gl_color_table, cap_gl_post_convolution_color_table, cap_gl_post_color_matrix_color_table { false }
-		cap_gl_proxy_color_table, cap_gl_proxy_post_convolution_color_table, cap_gl_proxy_post_color_matrix_color_table { true }
+		cap_gl_color_table, cap_gl_post_convolution_color_table,
+		cap_gl_post_color_matrix_color_table {
+			false
+		}
+		cap_gl_proxy_color_table, cap_gl_proxy_post_convolution_color_table,
+		cap_gl_proxy_post_color_matrix_color_table {
+			true
+		}
 		else { none }
 	}
 }
@@ -1854,7 +1862,9 @@ fn cap_color_table_params(mut st CapState, target u32, pname u32, params voidptr
 		cap_gl_color_table_width {
 			cap_write_param(params, 0, is_float, f32(tbl.width))
 		}
-		cap_gl_color_table_red_size, cap_gl_color_table_green_size, cap_gl_color_table_blue_size, cap_gl_color_table_alpha_size, cap_gl_color_table_luminance_size, cap_gl_color_table_intensity_size {
+		cap_gl_color_table_red_size, cap_gl_color_table_green_size, cap_gl_color_table_blue_size,
+		cap_gl_color_table_alpha_size, cap_gl_color_table_luminance_size,
+		cap_gl_color_table_intensity_size {
 			r, g, b, a, l, inten := cap_format_channel_sizes(tbl.format)
 			v := match pname {
 				cap_gl_color_table_red_size { r }
@@ -2701,7 +2711,8 @@ fn cap_histogram_params(st &CapState, target u32, pname u32, params voidptr, is_
 		cap_gl_histogram_format {
 			cap_write_param(params, 0, is_float, f32(h.format))
 		}
-		cap_gl_histogram_red_size, cap_gl_histogram_green_size, cap_gl_histogram_blue_size, cap_gl_histogram_alpha_size, cap_gl_histogram_luminance_size {
+		cap_gl_histogram_red_size, cap_gl_histogram_green_size, cap_gl_histogram_blue_size,
+		cap_gl_histogram_alpha_size, cap_gl_histogram_luminance_size {
 			r, g, b, a, l, _ := cap_format_channel_sizes(h.format)
 			v := match pname {
 				cap_gl_histogram_red_size { r }

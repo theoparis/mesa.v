@@ -2,9 +2,9 @@ module main
 
 fn test_scaling_fills_widescreen_scanout() {
 	img := PpmImage{
-		width: 2
+		width:  2
 		height: 2
-		rgb: [u8(255), 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255]
+		rgb:    [u8(255), 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255]
 	}
 	// 4x2 visible pixels, with two extra words of padding on every row.
 	mut out := []u32{len: 12, init: 0x12345678}

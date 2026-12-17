@@ -54,18 +54,18 @@ pub:
 @[heap]
 pub struct InputManager {
 pub mut:
-	tty_fd      i32 = -1
-	tty_saved   bool
+	tty_fd       i32 = -1
+	tty_saved    bool
 	orig_termios C.termios
-	evdev_fds   []i32
-	shift_l     bool
-	shift_r     bool
-	ctrl_l      bool
-	ctrl_r      bool
-	alt_l       bool
-	alt_r       bool
-	caps_lock   bool
-	app_cursor  bool
+	evdev_fds    []i32
+	shift_l      bool
+	shift_r      bool
+	ctrl_l       bool
+	ctrl_r       bool
+	alt_l        bool
+	alt_r        bool
+	caps_lock    bool
+	app_cursor   bool
 }
 
 fn is_evdev_keyboard(fd i32) bool {
@@ -226,12 +226,30 @@ pub fn (mut im InputManager) read_actions(fd i32, app_cursor bool) []InputAction
 fn (mut im InputManager) handle_evdev_key(code u16, value i32) InputAction {
 	pressed := value != 0
 	match code {
-		42 { im.shift_l = pressed; return InputAction{} } // KEY_LEFTSHIFT
-		54 { im.shift_r = pressed; return InputAction{} } // KEY_RIGHTSHIFT
-		29 { im.ctrl_l = pressed; return InputAction{} } // KEY_LEFTCTRL
-		97 { im.ctrl_r = pressed; return InputAction{} } // KEY_RIGHTCTRL
-		56 { im.alt_l = pressed; return InputAction{} } // KEY_LEFTALT
-		100 { im.alt_r = pressed; return InputAction{} } // KEY_RIGHTALT
+		42 {
+			im.shift_l = pressed
+			return InputAction{}
+		} // KEY_LEFTSHIFT
+		54 {
+			im.shift_r = pressed
+			return InputAction{}
+		} // KEY_RIGHTSHIFT
+		29 {
+			im.ctrl_l = pressed
+			return InputAction{}
+		} // KEY_LEFTCTRL
+		97 {
+			im.ctrl_r = pressed
+			return InputAction{}
+		} // KEY_RIGHTCTRL
+		56 {
+			im.alt_l = pressed
+			return InputAction{}
+		} // KEY_LEFTALT
+		100 {
+			im.alt_r = pressed
+			return InputAction{}
+		} // KEY_RIGHTALT
 		58 {
 			if value == 1 {
 				im.caps_lock = !im.caps_lock
@@ -285,10 +303,18 @@ fn (im &InputManager) translate_key(code u16, shift bool, ctrl bool, alt bool) [
 		109 { '\x1b[6~' } // PageDown
 		110 { '\x1b[2~' } // Insert
 		111 { '\x1b[3~' } // Delete
-		103 { if im.app_cursor { '\x1bOA' } else { '\x1b[A' } } // Up
-		108 { if im.app_cursor { '\x1bOB' } else { '\x1b[B' } } // Down
-		106 { if im.app_cursor { '\x1bOC' } else { '\x1b[C' } } // Right
-		105 { if im.app_cursor { '\x1bOD' } else { '\x1b[D' } } // Left
+		103 {
+			if im.app_cursor { '\x1bOA' } else { '\x1b[A' }
+		} // Up
+		108 {
+			if im.app_cursor { '\x1bOB' } else { '\x1b[B' }
+		} // Down
+		106 {
+			if im.app_cursor { '\x1bOC' } else { '\x1b[C' }
+		} // Right
+		105 {
+			if im.app_cursor { '\x1bOD' } else { '\x1b[D' }
+		} // Left
 		59 { '\x1bOP' } // F1
 		60 { '\x1bOQ' } // F2
 		61 { '\x1bOR' } // F3
@@ -339,12 +365,32 @@ fn (im &InputManager) translate_key(code u16, shift bool, ctrl bool, alt bool) [
 fn keycode_to_ascii(code u16, shift bool, caps bool) u8 {
 	// Letters
 	letter := match code {
-		16 { `q` } 17 { `w` } 18 { `e` } 19 { `r` } 20 { `t` }
-		21 { `y` } 22 { `u` } 23 { `i` } 24 { `o` } 25 { `p` }
-		30 { `a` } 31 { `s` } 32 { `d` } 33 { `f` } 34 { `g` }
-		35 { `h` } 36 { `j` } 37 { `k` } 38 { `l` }
-		44 { `z` } 45 { `x` } 46 { `c` } 47 { `v` } 48 { `b` }
-		49 { `n` } 50 { `m` }
+		16 { `q` }
+		17 { `w` }
+		18 { `e` }
+		19 { `r` }
+		20 { `t` }
+		21 { `y` }
+		22 { `u` }
+		23 { `i` }
+		24 { `o` }
+		25 { `p` }
+		30 { `a` }
+		31 { `s` }
+		32 { `d` }
+		33 { `f` }
+		34 { `g` }
+		35 { `h` }
+		36 { `j` }
+		37 { `k` }
+		38 { `l` }
+		44 { `z` }
+		45 { `x` }
+		46 { `c` }
+		47 { `v` }
+		48 { `b` }
+		49 { `n` }
+		50 { `m` }
 		else { u8(0) }
 	}
 	if letter != 0 {
@@ -354,20 +400,54 @@ fn keycode_to_ascii(code u16, shift bool, caps bool) u8 {
 	// Digits & punctuation (US QWERTY)
 	if !shift {
 		return match code {
-			2 { `1` } 3 { `2` } 4 { `3` } 5 { `4` } 6 { `5` }
-			7 { `6` } 8 { `7` } 9 { `8` } 10 { `9` } 11 { `0` }
-			12 { `-` } 13 { `=` } 26 { `[` } 27 { `]` } 39 { `;` }
-			40 { `'` } 41 { `\`` } 43 { `\\` } 51 { `,` } 52 { `.` }
-			53 { `/` } 57 { ` ` }
+			2 { `1` }
+			3 { `2` }
+			4 { `3` }
+			5 { `4` }
+			6 { `5` }
+			7 { `6` }
+			8 { `7` }
+			9 { `8` }
+			10 { `9` }
+			11 { `0` }
+			12 { `-` }
+			13 { `=` }
+			26 { `[` }
+			27 { `]` }
+			39 { `;` }
+			40 { `'` }
+			41 { `\`` }
+			43 { `\\` }
+			51 { `,` }
+			52 { `.` }
+			53 { `/` }
+			57 { ` ` }
 			else { u8(0) }
 		}
 	}
 	return match code {
-		2 { `!` } 3 { `@` } 4 { `#` } 5 { `$` } 6 { `%` }
-		7 { `^` } 8 { `&` } 9 { `*` } 10 { `(` } 11 { `)` }
-		12 { `_` } 13 { `+` } 26 { `{` } 27 { `}` } 39 { `:` }
-		40 { `"` } 41 { `~` } 43 { `|` } 51 { `<` } 52 { `>` }
-		53 { `?` } 57 { ` ` }
+		2 { `!` }
+		3 { `@` }
+		4 { `#` }
+		5 { `$` }
+		6 { `%` }
+		7 { `^` }
+		8 { `&` }
+		9 { `*` }
+		10 { `(` }
+		11 { `)` }
+		12 { `_` }
+		13 { `+` }
+		26 { `{` }
+		27 { `}` }
+		39 { `:` }
+		40 { `"` }
+		41 { `~` }
+		43 { `|` }
+		51 { `<` }
+		52 { `>` }
+		53 { `?` }
+		57 { ` ` }
 		else { u8(0) }
 	}
 }

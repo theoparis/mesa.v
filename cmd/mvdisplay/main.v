@@ -137,13 +137,13 @@ struct PpmImage {
 }
 
 struct KmsSavedState {
-	crtc_id     u32
-	fb_id       u32
-	x           u32
-	y           u32
-	mode        C.drmModeModeInfo
-	connectors  []u32
-	conn_name   string
+	crtc_id    u32
+	fb_id      u32
+	x          u32
+	y          u32
+	mode       C.drmModeModeInfo
+	connectors []u32
+	conn_name  string
 }
 
 fn noop_signal_handler(_sig int) {

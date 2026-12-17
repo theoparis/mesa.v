@@ -85,11 +85,11 @@ struct ImportFdModifierData {
 }
 
 const device_magic = u64(0x6d65736176303031) // 'mesav001'
-const bo_magic = u64(0x6d65736176303032)     // 'mesav002'
+const bo_magic = u64(0x6d65736176303032) // 'mesav002'
 
 const o_cloexec = u32(0x80000) // DRM_CLOEXEC
-const mmap_prot_rw = 3         // PROT_READ|PROT_WRITE
-const mmap_shared = 1          // MAP_SHARED
+const mmap_prot_rw = 3 // PROT_READ|PROT_WRITE
+const mmap_shared = 1 // MAP_SHARED
 
 pub const mod_linear = u64(0) // DRM_FORMAT_MOD_LINEAR
 pub const mod_invalid = u64(0x00ffffffffffffff) // DRM_FORMAT_MOD_INVALID
@@ -122,9 +122,9 @@ const format_rgbx8888 = u32(0x34325852) // 'RX24'
 const format_bgrx8888 = u32(0x34325842) // 'BX24'
 const format_rgba8888 = u32(0x34324152) // 'RA24'
 const format_bgra8888 = u32(0x34324142) // 'BA24'
-const format_rgb565 = u32(0x36314752)   // 'RG16'
-const format_bgr565 = u32(0x36314742)   // 'BG16'
-const format_r8 = u32(0x20203852)       // 'R8  '
+const format_rgb565 = u32(0x36314752) // 'RG16'
+const format_bgr565 = u32(0x36314742) // 'BG16'
+const format_r8 = u32(0x20203852) // 'R8  '
 const format_xrgb2101010 = u32(0x30335258) // 'XR30'
 const format_argb2101010 = u32(0x30335241) // 'AR30'
 const format_xbgr2101010 = u32(0x30334258) // 'XB30'
@@ -142,17 +142,17 @@ mut:
 struct Bo {
 	// fully malloc-managed (C-facing lifetime); every field mutable
 mut:
-	device          &Device
-	surface         voidptr // owning gbm_surface (V heap, GC-rooted), nil if none
-	handle          u32
-	width           u32
-	height          u32
-	stride          u32
-	format          u32
-	size            u64
-	ibbo            voidptr // drm_intel_bo for created buffers, nil for imported
-	imported        bool
-	magic           u64
+	device   &Device
+	surface  voidptr // owning gbm_surface (V heap, GC-rooted), nil if none
+	handle   u32
+	width    u32
+	height   u32
+	stride   u32
+	format   u32
+	size     u64
+	ibbo     voidptr // drm_intel_bo for created buffers, nil for imported
+	imported bool
+	magic    u64
 	// one "anonymous" CPU map (map_data == NULL), as in Mesa
 	map_ptr         voidptr
 	map_size        u64
@@ -289,7 +289,9 @@ fn format_supported(format u32) bool {
 		format_xrgb8888, format_argb8888, format_xbgr8888, format_abgr8888,
 		format_rgbx8888, format_bgrx8888, format_rgba8888, format_bgra8888,
 		format_rgb565, format_bgr565, format_r8, format_xrgb2101010,
-		format_argb2101010, format_xbgr2101010, format_abgr2101010 { true }
+		format_argb2101010, format_xbgr2101010, format_abgr2101010 {
+			true
+		}
 		else { false }
 	}
 }
@@ -328,7 +330,7 @@ fn alloc_gem(dev &Device, width u32, height u32, format u32) &Bo {
 fn import_prime(dev &Device, fd int, width u32, height u32, stride u32, format u32) &Bo {
 	// same uapi struct: fd is the input dma-buf fd, overwritten with the GEM handle
 	mut arg := CPrimeHandleToFd{
-		fd: fd
+		fd:    fd
 		flags: o_cloexec
 	}
 	if !ioctl(dev.fd, u64(C.DRM_IOCTL_PRIME_FD_TO_HANDLE), voidptr(&arg)) {
@@ -351,7 +353,7 @@ fn import_prime(dev &Device, fd int, width u32, height u32, stride u32, format u
 fn gem_mmap(dev &Device, handle u32, size u64) voidptr {
 	arg := CGemMmap{
 		handle: handle
-		size: size
+		size:   size
 	}
 	if !ioctl(dev.fd, u64(C.DRM_IOCTL_I915_GEM_MMAP), voidptr(&arg)) {
 		return unsafe { nil }
@@ -377,7 +379,7 @@ fn export_fd(dev &Device, handle u32, plane u32) int {
 	}
 	arg := CPrimeHandleToFd{
 		handle: handle
-		flags: o_cloexec
+		flags:  o_cloexec
 	}
 	if !ioctl(dev.fd, u64(C.DRM_IOCTL_PRIME_HANDLE_TO_FD), voidptr(&arg)) {
 		return -1
@@ -733,12 +735,12 @@ pub fn gbm_surface_create_with_modifiers2(gbm_device voidptr, width u32, height 
 		return unsafe { nil }
 	}
 	mut s := &GbmSurface{
-		magic: surface_magic
+		magic:  surface_magic
 		device: d
-		width: width
+		width:  width
 		height: height
 		format: format
-		flags: flags
+		flags:  flags
 	}
 	g_surfaces << s
 	return voidptr(s)

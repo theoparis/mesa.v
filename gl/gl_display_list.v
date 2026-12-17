@@ -37,9 +37,9 @@ import math
 struct DlCommand {
 mut:
 	op       u32
-	mode     u32        // dl_op_primitive: glBegin mode; dl_op_matrix_mode: new matrix mode
-	id       u32        // dl_op_call: display list name
-	count    i32        // dl_op_call_lists: number of indices
+	mode     u32 // dl_op_primitive: glBegin mode; dl_op_matrix_mode: new matrix mode
+	id       u32 // dl_op_call: display list name
+	count    i32 // dl_op_call_lists: number of indices
 	f        [4]f32
 	u        [2]u32
 	vertices []GlVertex // dl_op_primitive: captured vertex stream
@@ -330,19 +330,43 @@ fn dl_mult_current_matrix(m [16]f32) {
 
 fn dl_translate_matrix(x f32, y f32, z f32) [16]f32 {
 	return [
-		f32(1), 0, 0, 0,
-		0, 1, 0, 0,
-		0, 0, 1, 0,
-		x, y, z, 1,
+		f32(1),
+		0,
+		0,
+		0,
+		0,
+		1,
+		0,
+		0,
+		0,
+		0,
+		1,
+		0,
+		x,
+		y,
+		z,
+		1,
 	]!
 }
 
 fn dl_scale_matrix(x f32, y f32, z f32) [16]f32 {
 	return [
-		x, 0, 0, 0,
-		0, y, 0, 0,
-		0, 0, z, 0,
-		0, 0, 0, 1,
+		x,
+		0,
+		0,
+		0,
+		0,
+		y,
+		0,
+		0,
+		0,
+		0,
+		z,
+		0,
+		0,
+		0,
+		0,
+		1,
 	]!
 }
 
@@ -365,10 +389,22 @@ fn dl_rotate_matrix(angle_deg f32, x f32, y f32, z f32) [16]f32 {
 	s := f32(math.sin(rad))
 	ic := 1.0 - c
 	return [
-		ax * ax * ic + c, ay * ax * ic + az * s, ax * az * ic - ay * s, f32(0),
-		ax * ay * ic - az * s, ay * ay * ic + c, ay * az * ic + ax * s, f32(0),
-		ax * az * ic + ay * s, ay * az * ic - ax * s, az * az * ic + c, f32(0),
-		f32(0), f32(0), f32(0), f32(1),
+		ax * ax * ic + c,
+		ay * ax * ic + az * s,
+		ax * az * ic - ay * s,
+		f32(0),
+		ax * ay * ic - az * s,
+		ay * ay * ic + c,
+		ay * az * ic + ax * s,
+		f32(0),
+		ax * az * ic + ay * s,
+		ay * az * ic - ax * s,
+		az * az * ic + c,
+		f32(0),
+		f32(0),
+		f32(0),
+		f32(0),
+		f32(1),
 	]!
 }
 

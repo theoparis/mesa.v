@@ -266,17 +266,17 @@ const ff_max_attrib_stack_depth = 16
 @[heap]
 struct FfLight {
 mut:
-	enabled    bool
-	ambient    [4]f32
-	diffuse    [4]f32
-	specular   [4]f32
-	position   [4]f32
-	spot_dir   [3]f32
-	spot_exp   f32
+	enabled     bool
+	ambient     [4]f32
+	diffuse     [4]f32
+	specular    [4]f32
+	position    [4]f32
+	spot_dir    [3]f32
+	spot_exp    f32
 	spot_cutoff f32
-	const_att  f32
-	linear_att f32
-	quad_att   f32
+	const_att   f32
+	linear_att  f32
+	quad_att    f32
 }
 
 @[heap]
@@ -317,8 +317,8 @@ mut:
 	depth_enabled      bool
 	depth_func         u32
 	depth_mask         bool
-	depth_near   f64
-	depth_far    f64
+	depth_near         f64
+	depth_far          f64
 	stencil_enabled    bool
 	stencil_func       u32
 	stencil_ref        i32
@@ -330,23 +330,23 @@ mut:
 	logic_op_enabled   bool
 	logic_op_mode      u32
 	// Primitive assembly / polygon state.
-	cull_enabled bool
-	cull_mode    u32
-	front_face   u32
-	poly_front   u32
-	poly_back    u32
-	offset_factor f32
-	offset_units  f32
+	cull_enabled         bool
+	cull_mode            u32
+	front_face           u32
+	poly_front           u32
+	poly_back            u32
+	offset_factor        f32
+	offset_units         f32
 	offset_point_enabled bool
 	offset_line_enabled  bool
 	offset_fill_enabled  bool
-	stipple_enabled bool
-	stipple_factor  i32
-	stipple_pattern u16
-	poly_stipple    [128]u8
-	line_width      f32
-	point_size      f32
-	shade_model     u32
+	stipple_enabled      bool
+	stipple_factor       i32
+	stipple_pattern      u16
+	poly_stipple         [128]u8
+	line_width           f32
+	point_size           f32
+	shade_model          u32
 	// Lighting.
 	lighting_enabled    bool
 	local_viewer        bool
@@ -359,22 +359,22 @@ mut:
 	cm_face             u32
 	cm_mode             u32
 	// Fog and user clip planes.
-	fog_enabled   bool
-	fog           FfFog
-	clip_planes   [6][4]f64
-	clip_enabled  [6]bool
+	fog_enabled  bool
+	fog          FfFog
+	clip_planes  [6][4]f64
+	clip_enabled [6]bool
 	// Buffer control and writemasks.
-	color_mask    [4]bool
-	index_mask    u32
-	clear_depth   f64
-	clear_index   f32
-	clear_stencil i32
-	clear_accum   [4]f32
-	draw_buffer   u32
-	read_buffer   u32
+	color_mask        [4]bool
+	index_mask        u32
+	clear_depth       f64
+	clear_index       f32
+	clear_stencil     i32
+	clear_accum       [4]f32
+	draw_buffer       u32
+	read_buffer       u32
 	normalize_enabled bool
 	dither_enabled    bool
-	hints         [5]u32 // perspective, point, line, polygon, fog
+	hints             [5]u32 // perspective, point, line, polygon, fog
 }
 
 // One attribute stack entry: a full snapshot of FfState plus the
@@ -382,8 +382,8 @@ mut:
 @[heap]
 struct FfAttrib {
 mut:
-	mask u32
-	ff   FfState
+	mask                 u32
+	ff                   FfState
 	clear_color          [4]f32
 	color                [4]f32
 	texcoord             [2]f32
@@ -514,7 +514,10 @@ fn ff_valid_test_func(f u32) bool {
 
 fn ff_valid_stencil_op(op u32) bool {
 	return match op {
-		ff_gl_keep, ff_gl_replace, ff_gl_incr, ff_gl_decr, ff_gl_incr_wrap, ff_gl_decr_wrap, ff_gl_invert, gl_zero { true }
+		ff_gl_keep, ff_gl_replace, ff_gl_incr, ff_gl_decr, ff_gl_incr_wrap, ff_gl_decr_wrap,
+		ff_gl_invert, gl_zero {
+			true
+		}
 		else { false }
 	}
 }
@@ -658,7 +661,9 @@ fn ff_set_light_values(li int, pname u32, vals [4]f32) bool {
 		ff_gl_ambient, ff_gl_diffuse, ff_gl_specular, ff_gl_position, ff_gl_spot_direction { true }
 		ff_gl_spot_exponent { vals[0] >= 0.0 && vals[0] <= 128.0 }
 		ff_gl_spot_cutoff { vals[0] == 180.0 || (vals[0] >= 0.0 && vals[0] <= 90.0) }
-		ff_gl_constant_attenuation, ff_gl_linear_attenuation, ff_gl_quadratic_attenuation { vals[0] >= 0.0 }
+		ff_gl_constant_attenuation, ff_gl_linear_attenuation, ff_gl_quadratic_attenuation {
+			vals[0] >= 0.0
+		}
 		else { false }
 	}
 	if !valid {
@@ -828,7 +833,8 @@ fn ff_apply_fog(pname u32, vals [4]f32) bool {
 			g_ff_state.fog.index = vals[0]
 		}
 		ff_gl_fog_color {
-			g_ff_state.fog.color = [clamp_unit(vals[0]), clamp_unit(vals[1]), clamp_unit(vals[2]), clamp_unit(vals[3])]!
+			g_ff_state.fog.color = [clamp_unit(vals[0]), clamp_unit(vals[1]), clamp_unit(vals[2]),
+				clamp_unit(vals[3])]!
 		}
 		else {
 			set_gl_error(gl_invalid_enum)
@@ -1249,11 +1255,13 @@ fn ff_query_state(pname u32) (int, [16]f64) {
 			vals[0] = f64(g_ff_state.draw_buffer)
 			return 1, vals
 		}
-		ff_gl_pack_swap_bytes, ff_gl_pack_lsb_first, ff_gl_pack_row_length, ff_gl_pack_skip_rows, ff_gl_pack_skip_pixels {
+		ff_gl_pack_swap_bytes, ff_gl_pack_lsb_first, ff_gl_pack_row_length, ff_gl_pack_skip_rows,
+		ff_gl_pack_skip_pixels {
 			vals[0] = 0.0
 			return 1, vals
 		}
-		ff_gl_unpack_swap_bytes, ff_gl_unpack_lsb_first, ff_gl_unpack_row_length, ff_gl_unpack_skip_rows, ff_gl_unpack_skip_pixels {
+		ff_gl_unpack_swap_bytes, ff_gl_unpack_lsb_first, ff_gl_unpack_row_length,
+		ff_gl_unpack_skip_rows, ff_gl_unpack_skip_pixels {
 			vals[0] = 0.0
 			return 1, vals
 		}
@@ -1323,10 +1331,22 @@ pub fn mv_gl_frustum(left f64, right f64, bottom f64, top f64, near f64, far f64
 	tb := f32(top - bottom)
 	fn_ := f32(far - near)
 	frustum := [
-		f32(2.0) * f32(near) / rl, 0, 0, 0,
-		0, f32(2.0) * f32(near) / tb, 0, 0,
-		f32(right + left) / rl, f32(top + bottom) / tb, -(f32(far) + f32(near)) / fn_, -1,
-		0, 0, -2.0 * f32(near) * f32(far) / fn_, 0,
+		f32(2.0) * f32(near) / rl,
+		0,
+		0,
+		0,
+		0,
+		f32(2.0) * f32(near) / tb,
+		0,
+		0,
+		f32(right + left) / rl,
+		f32(top + bottom) / tb,
+		-(f32(far) + f32(near)) / fn_,
+		-1,
+		0,
+		0,
+		-2.0 * f32(near) * f32(far) / fn_,
+		0,
 	]!
 	cur := get_current_matrix(ctx)
 	set_current_matrix(mut ctx, mul_mat4(cur, frustum))
@@ -1398,10 +1418,22 @@ fn ff_rotation_matrix(angle f64, x f64, y f64, z f64) ?[16]f32 {
 	s := f32(math.sin(rad))
 	t := 1.0 - c
 	return [
-		xf * xf * t + c, yf * xf * t + zf * s, zf * xf * t - yf * s, 0,
-		xf * yf * t - zf * s, yf * yf * t + c, zf * yf * t + xf * s, 0,
-		xf * zf * t + yf * s, yf * zf * t - xf * s, zf * zf * t + c, 0,
-		0, 0, 0, 1,
+		xf * xf * t + c,
+		yf * xf * t + zf * s,
+		zf * xf * t - yf * s,
+		0,
+		xf * yf * t - zf * s,
+		yf * yf * t + c,
+		zf * yf * t + xf * s,
+		0,
+		xf * zf * t + yf * s,
+		yf * zf * t - xf * s,
+		zf * zf * t + c,
+		0,
+		0,
+		0,
+		0,
+		1,
 	]!
 }
 
@@ -1432,10 +1464,22 @@ pub fn mv_gl_scaled(x f64, y f64, z f64) {
 		return
 	}
 	scale := [
-		f32(x), 0, 0, 0,
-		0, f32(y), 0, 0,
-		0, 0, f32(z), 0,
-		0, 0, 0, 1,
+		f32(x),
+		0,
+		0,
+		0,
+		0,
+		f32(y),
+		0,
+		0,
+		0,
+		0,
+		f32(z),
+		0,
+		0,
+		0,
+		0,
+		1,
 	]!
 	cur := get_current_matrix(ctx)
 	set_current_matrix(mut ctx, mul_mat4(cur, scale))
@@ -1453,10 +1497,22 @@ pub fn mv_gl_translated(x f64, y f64, z f64) {
 		return
 	}
 	translate := [
-		f32(1), 0, 0, 0,
-		0, f32(1), 0, 0,
-		0, 0, f32(1), 0,
-		f32(x), f32(y), f32(z), 1,
+		f32(1),
+		0,
+		0,
+		0,
+		0,
+		f32(1),
+		0,
+		0,
+		0,
+		0,
+		f32(1),
+		0,
+		f32(x),
+		f32(y),
+		f32(z),
+		1,
 	]!
 	cur := get_current_matrix(ctx)
 	set_current_matrix(mut ctx, mul_mat4(cur, translate))
@@ -1813,7 +1869,9 @@ pub fn mv_gl_lightf(light u32, pname u32, param f32) {
 	}
 	// Scalar commands only take scalar light parameters.
 	match pname {
-		ff_gl_spot_exponent, ff_gl_spot_cutoff, ff_gl_constant_attenuation, ff_gl_linear_attenuation, ff_gl_quadratic_attenuation {}
+		ff_gl_spot_exponent, ff_gl_spot_cutoff, ff_gl_constant_attenuation,
+		ff_gl_linear_attenuation, ff_gl_quadratic_attenuation {
+		}
 		else {
 			set_gl_error(gl_invalid_enum)
 			return
@@ -1978,7 +2036,9 @@ pub fn mv_gl_materiali(face u32, pname u32, param i32) {
 
 fn ff_material_param_count(pname u32) int {
 	return match pname {
-		ff_gl_ambient, ff_gl_diffuse, ff_gl_specular, ff_gl_emission, ff_gl_ambient_and_diffuse { 4 }
+		ff_gl_ambient, ff_gl_diffuse, ff_gl_specular, ff_gl_emission, ff_gl_ambient_and_diffuse {
+			4
+		}
 		ff_gl_color_indexes { 3 }
 		else { 1 }
 	}
@@ -2445,7 +2505,8 @@ fn ff_fogv(pname u32, vals [4]f32) {
 	}
 	ff_ready()
 	match pname {
-		ff_gl_fog_mode, ff_gl_fog_density, ff_gl_fog_start, ff_gl_fog_end, ff_gl_fog_index, ff_gl_fog_color {
+		ff_gl_fog_mode, ff_gl_fog_density, ff_gl_fog_start, ff_gl_fog_end, ff_gl_fog_index,
+		ff_gl_fog_color {
 			if !ff_apply_fog(pname, vals) {
 				set_gl_error(gl_invalid_enum)
 			}

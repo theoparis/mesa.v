@@ -238,7 +238,8 @@ fn run() ! {
 		if rc > 0 {
 			// Signal pipe.
 			if (pfds[0].revents & poll_in) != 0 {
-				for C.read(sig_r, sig_buf.data, uint(sig_buf.len)) > 0 {}
+				for C.read(sig_r, sig_buf.data, uint(sig_buf.len)) > 0 {
+				}
 				exited, _ := pty.child_exited()
 				if exited && !child_done {
 					child_done = true

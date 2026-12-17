@@ -522,7 +522,11 @@ pub fn mv_gl_read_pixels(x i32, y i32, width i32, height i32, format u32, typ u3
 				C.memcpy(drow, srow, row_bytes)
 			} else if dst_bpp == 1 && rt.bpp == 4 {
 				for col in 0 .. int(width) {
-					drow[col] = if format == gl_alpha { srow[col * 4 + 3] } else { srow[col * 4 + 0] }
+					drow[col] = if format == gl_alpha {
+						srow[col * 4 + 3]
+					} else {
+						srow[col * 4 + 0]
+					}
 				}
 			} else if want_bgra != rt.is_bgra {
 				for col in 0 .. int(width) {
@@ -720,10 +724,22 @@ pub fn mv_gl_ortho(left f64, right f64, bottom f64, top f64, near f64, far f64) 
 	tb := f32(top - bottom)
 	fn_ := f32(far - near)
 	ortho := [
-		f32(2.0) / rl, 0, 0, 0,
-		0, f32(2.0) / tb, 0, 0,
-		0, 0, f32(-2.0) / fn_, 0,
-		-f32(right + left) / rl, -f32(top + bottom) / tb, -f32(far + near) / fn_, 1,
+		f32(2.0) / rl,
+		0,
+		0,
+		0,
+		0,
+		f32(2.0) / tb,
+		0,
+		0,
+		0,
+		0,
+		f32(-2.0) / fn_,
+		0,
+		-f32(right + left) / rl,
+		-f32(top + bottom) / tb,
+		-f32(far + near) / fn_,
+		1,
 	]!
 	cur := get_current_matrix(ctx)
 	set_current_matrix(mut ctx, mul_mat4(cur, ortho))
@@ -1008,7 +1024,11 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 	t.pitch = pitch
 	t.bpp = bpp
 	t.hw_format = hw_fmt
-	t.hw_scs = if hw_fmt == gen9.surface_format_r8 && t.swizzle_a_red { gen9.scs_rrrr } else { hw_scs }
+	t.hw_scs = if hw_fmt == gen9.surface_format_r8 && t.swizzle_a_red {
+		gen9.scs_rrrr
+	} else {
+		hw_scs
+	}
 	t.bo = bo
 	t.has_bo = true
 }
@@ -1200,7 +1220,11 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 		v: ctx.texcoord[1]
 	}
 	if ctx.va_vertex_ptr != unsafe { nil } {
-		stride := if ctx.va_vertex_stride > 0 { int(ctx.va_vertex_stride) } else { int(ctx.va_vertex_size) * 4 }
+		stride := if ctx.va_vertex_stride > 0 {
+			int(ctx.va_vertex_stride)
+		} else {
+			int(ctx.va_vertex_size) * 4
+		}
 		p := unsafe { &f32(voidptr(&u8(ctx.va_vertex_ptr) + idx * stride)) }
 		unsafe {
 			v.x = p[0]
@@ -1215,7 +1239,11 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 	}
 	if ctx.va_color_enabled && ctx.va_color_ptr != unsafe { nil } {
 		if ctx.va_color_type == gl_unsigned_byte {
-			stride := if ctx.va_color_stride > 0 { int(ctx.va_color_stride) } else { int(ctx.va_color_size) }
+			stride := if ctx.va_color_stride > 0 {
+				int(ctx.va_color_stride)
+			} else {
+				int(ctx.va_color_size)
+			}
 			p := unsafe { &u8(ctx.va_color_ptr) + idx * stride }
 			unsafe {
 				v.r = f32(p[0]) / 255.0
@@ -1224,7 +1252,11 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 				v.a = if ctx.va_color_size >= 4 { f32(p[3]) / 255.0 } else { f32(1.0) }
 			}
 		} else {
-			stride := if ctx.va_color_stride > 0 { int(ctx.va_color_stride) } else { int(ctx.va_color_size) * 4 }
+			stride := if ctx.va_color_stride > 0 {
+				int(ctx.va_color_stride)
+			} else {
+				int(ctx.va_color_size) * 4
+			}
 			p := unsafe { &f32(voidptr(&u8(ctx.va_color_ptr) + idx * stride)) }
 			unsafe {
 				v.r = p[0]
@@ -1235,7 +1267,11 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 		}
 	}
 	if ctx.va_texcoord_enabled && ctx.va_texcoord_ptr != unsafe { nil } {
-		stride := if ctx.va_texcoord_stride > 0 { int(ctx.va_texcoord_stride) } else { int(ctx.va_texcoord_size) * 4 }
+		stride := if ctx.va_texcoord_stride > 0 {
+			int(ctx.va_texcoord_stride)
+		} else {
+			int(ctx.va_texcoord_size) * 4
+		}
 		p := unsafe { &f32(voidptr(&u8(ctx.va_texcoord_ptr) + idx * stride)) }
 		unsafe {
 			v.u = p[0]
@@ -1346,7 +1382,11 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 			}
 		}
 	}
-	tex_id := if ctx.bound_textures_2d[tex_unit] != 0 { ctx.bound_textures_2d[tex_unit] } else { ctx.bound_texture_2d }
+	tex_id := if ctx.bound_textures_2d[tex_unit] != 0 {
+		ctx.bound_textures_2d[tex_unit]
+	} else {
+		ctx.bound_texture_2d
+	}
 	if use_tex && tex_id != 0 {
 		if t := ctx.textures[tex_id] {
 			if t.has_bo && t.width > 0 && t.height > 0 {

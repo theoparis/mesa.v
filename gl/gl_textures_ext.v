@@ -50,6 +50,7 @@ const tex2_gl_modulate = u32(0x2100)
 const tex2_gl_decal = u32(0x2101)
 const tex2_gl_replace = u32(0x1e01)
 const tex2_gl_add = u32(0x0104)
+
 // GL_BLEND (0x0be2) is also a TexEnv mode; gl_blend already holds it.
 
 const tex2_gl_s = u32(0x2000)
@@ -188,19 +189,19 @@ mut:
 // texture upload or blit paths.
 struct Tex2PixelTransfer {
 mut:
-	map_color   bool
-	index_shift i32
+	map_color    bool
+	index_shift  i32
 	index_offset i32
-	red_scale   f32
-	red_bias    f32
-	green_scale f32
-	green_bias  f32
-	blue_scale  f32
-	blue_bias   f32
-	alpha_scale f32
-	alpha_bias  f32
-	depth_scale f32
-	depth_bias  f32
+	red_scale    f32
+	red_bias     f32
+	green_scale  f32
+	green_bias   f32
+	blue_scale   f32
+	blue_bias    f32
+	alpha_scale  f32
+	alpha_bias   f32
+	depth_scale  f32
+	depth_bias   f32
 }
 
 fn tex2_new_pixel_transfer() &Tex2PixelTransfer {

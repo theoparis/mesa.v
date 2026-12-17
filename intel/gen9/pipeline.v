@@ -46,7 +46,7 @@ pub mut:
 
 pub struct DrawState {
 pub mut:
-	rt_format       u32 = surface_format_rgba8
+	rt_format       u32  = surface_format_rgba8
 	y_flip          bool = true
 	viewport        [4]int
 	scissor_enabled bool

@@ -702,8 +702,6 @@ pub fn mv_egl_get_error() u32 {
 	return err
 }
 
-
-
 const egl_context_client_type = i32(0x3097)
 
 // libepoxy identifies the client API through eglQueryContext(

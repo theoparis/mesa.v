@@ -130,7 +130,7 @@ fn C.drmModeGetConnectorTypeName(connector_type u32) &char
 @[heap]
 pub struct KmsNativeHandle {
 pub:
-	magic u64 = kms_native_magic
+	magic u64         = kms_native_magic
 	kms   &KmsDisplay = unsafe { nil }
 }
 

@@ -31,7 +31,7 @@ gbm: $(LIBDIR)/libgbm.so.1
 
 $(LIBDIR)/libEGL_mesa-v.so.0: gl/egl_icd.c $(LIBDIR)/libmesa_v.so.0
 	@mkdir -p $(LIBDIR)
-	$(CC) -shared -fPIC -O2 -I$(CURDIR)/third_party/EGL-Registry/api -I$(CURDIR)/gl/include -I$(CURDIR)/third_party/EGL-Registry/api -I$(CURDIR)/third_party/OpenGL-Registry/api gl/egl_icd.c -o $@ -ldl \
+	$(CC) -shared -fPIC -O2 -I$(CURDIR)/gl/include -I$(CURDIR)/third_party/EGL-Registry/api -I$(CURDIR)/third_party/OpenGL-Registry/api gl/egl_icd.c -o $@ -ldl \
 		-Wl,-soname,libEGL_mesa-v.so.0
 
 $(LIBDIR)/libgbm.so.1: $(GBM_SRC) gbm/exports.map
@@ -147,7 +147,8 @@ install: all gbm
 	ln -sf libmesa_v.so.0 $(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/libEGL.so.1
 	ln -sf libEGL.so.1 $(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/libEGL.so
 	install -m 644 $(PC) $(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/pkgconfig/
-	install -m 644 third_party/OpenGL-Registry/api/GL/glcorearb.h third_party/OpenGL-Registry/api/GL/glext.h \
+	install -m 644 gl/include/GL/gl.h third_party/OpenGL-Registry/api/GL/glcorearb.h \
+		third_party/OpenGL-Registry/api/GL/glext.h third_party/OpenGL-Registry/api/GL/glxext.h \
 		$(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)/GL/
 	install -m 644 third_party/EGL-Registry/api/EGL/*.h $(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)/EGL/
 	install -m 644 third_party/EGL-Registry/api/KHR/khrplatform.h $(KHRDIR)/

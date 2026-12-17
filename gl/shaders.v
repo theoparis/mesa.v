@@ -102,7 +102,9 @@ pub fn mv_gl_get_shaderiv(shader u32, pname u32, params &i32) {
 	}
 	unsafe {
 		*params = match pname {
-			gl_compile_status { if sh.compiled { i32(1) } else { i32(0) } }
+			gl_compile_status {
+				if sh.compiled { i32(1) } else { i32(0) }
+			}
 			gl_info_log_length { i32(sh.log.len + 1) }
 			else { i32(0) }
 		}
@@ -277,7 +279,9 @@ pub fn mv_gl_get_programiv(program u32, pname u32, params &i32) {
 	}
 	unsafe {
 		*params = match pname {
-			gl_link_status { if prog.linked { i32(1) } else { i32(0) } }
+			gl_link_status {
+				if prog.linked { i32(1) } else { i32(0) }
+			}
 			gl_info_log_length { i32(prog.log.len + 1) }
 			else { i32(0) }
 		}
@@ -477,4 +481,3 @@ pub fn mv_gl_uniform_matrix3fv(location i32, count i32, transpose u8, value &f32
 	}
 	u.count = 9
 }
-

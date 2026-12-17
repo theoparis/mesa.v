@@ -226,8 +226,22 @@ fn run() ! {
 	C.glTexParameteri(gl_texture_2d, gl_texture_wrap_s, gl_clamp_to_edge)
 	C.glTexParameteri(gl_texture_2d, gl_texture_wrap_t, gl_clamp_to_edge)
 	tex2x2 := [
-		u8(255), 0, 0, 255, 0, 255, 0, 255,
-		0, 0, 255, 255, 255, 255, 255, 255,
+		u8(255),
+		0,
+		0,
+		255,
+		0,
+		255,
+		0,
+		255,
+		0,
+		0,
+		255,
+		255,
+		255,
+		255,
+		255,
+		255,
 	]
 	C.glPixelStorei(gl_unpack_alignment, 1)
 	C.glTexImage2D(gl_texture_2d, 0, i32(gl_rgba), 2, 2, 0, gl_rgba, gl_unsigned_byte, tex2x2.data)
