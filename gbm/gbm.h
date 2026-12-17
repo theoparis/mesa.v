@@ -1,9 +1,8 @@
 /*
  * gbm.h - Generic Buffer Manager (mesa-v implementation)
  *
- * ABI-compatible subset of Mesa's libgbm, implemented on DRM dumb buffers.
- * gbm_surface is intentionally not provided (EGL windows on mesa-v use KMS
- * directly).
+ * ABI-compatible implementation of Mesa's libgbm (buffer + surface API),
+ * backed by linear i915 GEM allocations.
  */
 #ifndef _GBM_H_
 #define _GBM_H_
@@ -226,6 +225,42 @@ gbm_bo_get_user_data(struct gbm_bo *bo);
 
 void
 gbm_bo_destroy(struct gbm_bo *bo);
+
+/* gbm_surface */
+
+struct gbm_surface;
+
+struct gbm_surface *
+gbm_surface_create(struct gbm_device *gbm,
+                   uint32_t width, uint32_t height,
+		   uint32_t format, uint32_t flags);
+
+struct gbm_surface *
+gbm_surface_create_with_modifiers(struct gbm_device *gbm,
+                                  uint32_t width, uint32_t height,
+                                  uint32_t format,
+                                  const uint64_t *modifiers,
+                                  const unsigned int count);
+
+struct gbm_surface *
+gbm_surface_create_with_modifiers2(struct gbm_device *gbm,
+                                   uint32_t width, uint32_t height,
+                                   uint32_t format,
+                                   const uint64_t *modifiers,
+                                   const unsigned int count,
+                                   uint32_t flags);
+
+struct gbm_bo *
+gbm_surface_lock_front_buffer(struct gbm_surface *surface);
+
+void
+gbm_surface_release_buffer(struct gbm_surface *surface, struct gbm_bo *bo);
+
+int
+gbm_surface_has_free_buffers(struct gbm_surface *surface);
+
+void
+gbm_surface_destroy(struct gbm_surface *surface);
 
 #ifdef __cplusplus
 }

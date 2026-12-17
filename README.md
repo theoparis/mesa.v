@@ -83,11 +83,12 @@ Installs `libmesa_v.so.0` with `libGL`/`libEGL` soname symlinks,
 glamor, which needs GBM symbols, headers, and `gbm.pc`). `make uninstall`
 removes them.
 
-The GBM implementation is ABI-compatible with Mesa's libgbm for the
-non-surface API: buffers are linear i915 GEM allocations that work on
-render nodes, with PRIME (dma-buf) export/import, full-buffer CPU maps,
-and LINEAR/INVALID modifiers only (explicit-modifier requests fail so
-callers fall back to `gbm_bo_create`).
+The GBM implementation is ABI-compatible with Mesa's libgbm: buffers are
+linear i915 GEM allocations that work on render nodes, with PRIME
+(dma-buf) export/import, full-buffer CPU maps, a four-buffer `gbm_surface`
+swapchain (`lock_front_buffer`/`release_buffer`/`has_free_buffers`), and
+LINEAR/INVALID modifiers only (explicit-modifier requests fail so callers
+fall back to `gbm_bo_create`).
 
 ## Run on the i915 host
 

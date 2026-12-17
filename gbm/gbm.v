@@ -142,6 +142,7 @@ struct Bo {
 	// fully malloc-managed (C-facing lifetime); every field mutable
 mut:
 	device          &Device
+	surface         voidptr // owning gbm_surface (V heap, GC-rooted), nil if none
 	handle          u32
 	width           u32
 	height          u32
@@ -189,6 +190,7 @@ fn new_bo() &Bo {
 	bo.size = 0
 	bo.ibbo = unsafe { nil }
 	bo.imported = false
+	bo.surface = unsafe { nil }
 	bo.map_ptr = unsafe { nil }
 	bo.map_size = 0
 	bo.user_data = unsafe { nil }
@@ -201,6 +203,54 @@ fn new_map_info() &MapInfo {
 	info.ptr = unsafe { nil }
 	info.size = 0
 	return info
+}
+
+// gbm_surface state. V-heap allocated and kept alive through the registry
+// below, because C callers hold only an opaque pointer.
+const surface_magic = u64(0x6d65736176303033) // 'mesav003'
+
+// Maximum number of simultaneously handed-out buffers per surface (matches
+// Mesa's four-buffer swapchain budget).
+const surface_max_buffers = 4
+
+@[heap]
+struct GbmSurface {
+mut:
+	magic    u64
+	device   &Device
+	width    u32
+	height   u32
+	format   u32
+	flags    u32
+	free_bos []&Bo
+	locked   []&Bo
+}
+
+// Keeps every live surface reachable from GC roots; entries are removed in
+// gbm_surface_destroy.
+__global g_surfaces = []&GbmSurface{}
+
+fn valid_surface(surf voidptr) ?&GbmSurface {
+	if surf == unsafe { nil } {
+		return none
+	}
+	s := unsafe { &GbmSurface(surf) }
+	if s.magic != surface_magic {
+		return none
+	}
+	return s
+}
+
+// Detach a bo from its surface queue (called from gbm_bo_destroy).
+fn detach_from_surface(b voidptr) {
+	mut bo := valid_bo(b) or { return }
+	mut s := valid_surface(bo.surface) or {
+		bo.surface = unsafe { nil }
+		return
+	}
+	s.free_bos = s.free_bos.filter(it != bo)
+	s.locked = s.locked.filter(it != bo)
+	bo.surface = unsafe { nil }
 }
 
 fn valid_device(dev voidptr) ?&Device {
@@ -456,6 +506,9 @@ pub fn gbm_bo_import(gbm_device voidptr, bo_type u32, buffer voidptr, flags u32)
 @[export: 'gbm_bo_destroy']
 pub fn gbm_bo_destroy(gbm_bo voidptr) {
 	mut bo := valid_bo(gbm_bo) or { return }
+	if bo.surface != unsafe { nil } {
+		detach_from_surface(gbm_bo)
+	}
 	if bo.map_ptr != unsafe { nil } {
 		C.munmap(bo.map_ptr, bo.map_size)
 		bo.map_ptr = unsafe { nil }
@@ -656,6 +709,112 @@ pub fn gbm_bo_map(gbm_bo voidptr, x u32, y u32, width u32, height u32, flags u32
 		C.memcpy(voidptr(stride), voidptr(&bo.stride), 4)
 	}
 	return ptr
+}
+
+@[export: 'gbm_surface_create']
+pub fn gbm_surface_create(gbm_device voidptr, width u32, height u32, format u32, flags u32) voidptr {
+	return gbm_surface_create_with_modifiers2(gbm_device, width, height, format, unsafe { nil }, 0, flags)
+}
+
+@[export: 'gbm_surface_create_with_modifiers']
+pub fn gbm_surface_create_with_modifiers(gbm_device voidptr, width u32, height u32, format u32, modifiers voidptr, count u32) voidptr {
+	return gbm_surface_create_with_modifiers2(gbm_device, width, height, format, modifiers, count, 0)
+}
+
+@[export: 'gbm_surface_create_with_modifiers2']
+pub fn gbm_surface_create_with_modifiers2(gbm_device voidptr, width u32, height u32, format u32, modifiers voidptr, count u32, flags u32) voidptr {
+	d := valid_device(gbm_device) or { return unsafe { nil } }
+	if !format_supported(format) || width == 0 || height == 0 {
+		return unsafe { nil }
+	}
+	if !modifiers_ok(modifiers, count) {
+		return unsafe { nil }
+	}
+	mut s := &GbmSurface{
+		magic: surface_magic
+		device: d
+		width: width
+		height: height
+		format: format
+		flags: flags
+	}
+	g_surfaces << s
+	return voidptr(s)
+}
+
+fn alloc_surface_bo(s &GbmSurface) &Bo {
+	mut bo := alloc_gem(s.device, s.width, s.height, s.format)
+	if bo == unsafe { nil } {
+		return unsafe { nil }
+	}
+	bo.surface = voidptr(s)
+	return bo
+}
+
+@[export: 'gbm_surface_lock_front_buffer']
+pub fn gbm_surface_lock_front_buffer(surface voidptr) voidptr {
+	mut s := valid_surface(surface) or { return unsafe { nil } }
+	// reuse a free buffer when available
+	if s.free_bos.len > 0 {
+		bo := s.free_bos[s.free_bos.len - 1]
+		s.free_bos.delete(s.free_bos.len - 1)
+		s.locked << bo
+		return voidptr(bo)
+	}
+	// lazily grow the swapchain up to the buffer budget
+	if s.free_bos.len + s.locked.len >= surface_max_buffers {
+		return unsafe { nil }
+	}
+	bo := alloc_surface_bo(s)
+	if bo == unsafe { nil } {
+		return unsafe { nil }
+	}
+	s.locked << bo
+	return voidptr(bo)
+}
+
+@[export: 'gbm_surface_release_buffer']
+pub fn gbm_surface_release_buffer(surface voidptr, gbm_bo voidptr) {
+	mut s := valid_surface(surface) or { return }
+	bo := valid_bo(gbm_bo) or { return }
+	if voidptr(bo.surface) != voidptr(s) {
+		return
+	}
+	idx := s.locked.index(bo)
+	if idx < 0 {
+		return
+	}
+	s.locked.delete(idx)
+	s.free_bos << bo
+}
+
+@[export: 'gbm_surface_has_free_buffers']
+pub fn gbm_surface_has_free_buffers(surface voidptr) int {
+	mut s := valid_surface(surface) or { return 0 }
+	if s.free_bos.len > 0 {
+		return 1
+	}
+	return if s.free_bos.len + s.locked.len < surface_max_buffers { 1 } else { 0 }
+}
+
+@[export: 'gbm_surface_destroy']
+pub fn gbm_surface_destroy(surface voidptr) {
+	mut s := valid_surface(surface) or { return }
+	s.magic = 0
+	for bo in s.free_bos {
+		detach_from_surface(voidptr(bo))
+		gbm_bo_destroy(voidptr(bo))
+	}
+	for bo in s.locked {
+		detach_from_surface(voidptr(bo))
+		gbm_bo_destroy(voidptr(bo))
+	}
+	s.free_bos = []
+	s.locked = []
+	idx := g_surfaces.index(s)
+	if idx >= 0 {
+		g_surfaces.delete(idx)
+	}
 }
 
 @[export: 'gbm_bo_unmap']
