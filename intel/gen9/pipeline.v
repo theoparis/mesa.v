@@ -3,8 +3,29 @@ module gen9
 import drm
 import math
 
-// Gen9.SurfaceFormat R8G8B8A8_UNORM, matching the OpenGL RGBA8 pbuffer.
-pub const surface_format_rgba8 = u32(0x0c7)
+// Gen9 SurfaceFormat constants (from Mesa ISL / gen9).
+pub const surface_format_bgra8 = u32(0x0c0) // B8G8R8A8_UNORM
+pub const surface_format_rgba8 = u32(0x0c7) // R8G8B8A8_UNORM
+pub const surface_format_r8 = u32(0x140) // R8_UNORM
+
+// Shader Channel Select (SCS) values in RENDER_SURFACE_STATE DW7.
+// 0=ZERO, 1=ONE, 4=RED, 5=GREEN, 6=BLUE, 7=ALPHA.
+pub const scs_rgba = (u32(7) << 16) | (u32(6) << 19) | (u32(5) << 22) | (u32(4) << 25)
+pub const scs_alpha_from_r = (u32(4) << 16) | (u32(1) << 19) | (u32(1) << 22) | (u32(1) << 25)
+pub const scs_luminance_from_r = (u32(1) << 16) | (u32(4) << 19) | (u32(4) << 22) | (u32(4) << 25)
+pub const scs_red_only = (u32(1) << 16) | (u32(0) << 19) | (u32(0) << 22) | (u32(4) << 25)
+
+// Gen9 hardware 3D_Color_Buffer_Blend_Factor encodings.
+pub const blend_one = u32(0x01)
+pub const blend_src_color = u32(0x02)
+pub const blend_src_alpha = u32(0x03)
+pub const blend_dst_alpha = u32(0x04)
+pub const blend_dst_color = u32(0x05)
+pub const blend_zero = u32(0x11)
+pub const blend_inv_src_color = u32(0x12)
+pub const blend_inv_src_alpha = u32(0x13)
+pub const blend_inv_dst_alpha = u32(0x14)
+pub const blend_inv_dst_color = u32(0x15)
 
 pub struct Vertex {
 pub mut:
@@ -16,6 +37,28 @@ pub mut:
 	g f32
 	b f32
 	a f32
+	u f32
+	v f32
+}
+
+pub struct DrawState {
+pub mut:
+	rt_format       u32 = surface_format_rgba8
+	viewport        [4]int
+	scissor_enabled bool
+	scissor         [4]int
+	blend_enabled   bool
+	blend_src       u32 = blend_one
+	blend_dst       u32 = blend_zero
+	textured        bool
+	tex_bo          &drm.Buffer = unsafe { nil }
+	tex_width       u32
+	tex_height      u32
+	tex_pitch       u32
+	tex_format      u32 = surface_format_rgba8
+	tex_scs         u32 = scs_rgba
+	tex_linear      bool
+	tex_clamp       bool = true
 }
 
 // 3D command sub-opcodes (Gen9, from Mesa gen9.xml).
@@ -52,6 +95,7 @@ const so_sampler_state_pointers_ps = u32(47)
 const so_viewport_sf_clip = u32(33)
 const so_viewport_cc = u32(35)
 const so_cc_state_pointers = u32(14)
+const so_scissor_state_pointers = u32(15)
 const so_blend_state_pointers = u32(36)
 const so_drawing_rectangle = u32(0)
 const so_push_constant_alloc_vs = u32(18)
@@ -61,6 +105,7 @@ const pc_state_cache_invalidate = u32(1) << 2
 const pc_constant_cache_invalidate = u32(1) << 3
 const pc_vf_cache_invalidate = u32(1) << 4
 const pc_dc_flush_enable = u32(1) << 5
+const pc_texture_cache_invalidate = u32(1) << 10
 const pc_instruction_cache_invalidate = u32(1) << 11
 const pc_render_target_cache_flush = u32(1) << 12
 const pc_cs_stall = u32(1) << 20
@@ -119,14 +164,13 @@ fn emit_state_base_address(mut b Batch, surf &drm.Buffer, dyn &drm.Buffer, instr
 	b.emit(0)
 }
 
-fn make_surface_state(target &drm.Buffer, width u32, height u32, pitch u32) [16]u32 {
+fn make_surface_state(target &drm.Buffer, format u32, width u32, height u32, pitch u32, scs u32) [16]u32 {
 	mut s := [16]u32{}
-	// SURFTYPE_2D, R8G8B8A8_UNORM, HALIGN_4/VALIGN_4, linear tile mode.
-	s[0] = (u32(1) << 29) | (surface_format_rgba8 << 18) | (u32(1) << 16) | (u32(1) << 14)
+	// SURFTYPE_2D, HALIGN_4/VALIGN_4, linear tile mode.
+	s[0] = (u32(1) << 29) | (format << 18) | (u32(1) << 16) | (u32(1) << 14)
 	s[2] = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 16)
 	s[3] = (pitch - 1) & 0x3ffff
-	// Identity RGBA shader channel selects.
-	s[7] = (u32(7) << 16) | (u32(6) << 19) | (u32(5) << 22) | (u32(4) << 25)
+	s[7] = scs
 	// Surface Base Address (DW8/DW9); prefilled for libdrm's presumed_offset
 	// optimization and patched by the execbuffer relocation.
 	addr := target.offset64()
@@ -135,11 +179,44 @@ fn make_surface_state(target &drm.Buffer, width u32, height u32, pitch u32) [16]
 	return s
 }
 
-fn make_dynamic_state(height u32, viewport [4]int) []u32 {
-	mut d := []u32{len: 64} // 256 bytes
-	// BLEND_STATE at offset 0 (3 dwords): header + one opaque entry.
+fn clamp_scissor_rect(width u32, height u32, scissor [4]int) (bool, u32, u32, u32, u32) {
+	if scissor[2] <= 0 || scissor[3] <= 0 {
+		return false, 0, 0, 0, 0
+	}
+	mut x0 := scissor[0]
+	mut y0 := int(height) - (scissor[1] + scissor[3])
+	mut x1 := scissor[0] + scissor[2] - 1
+	mut y1 := int(height) - 1 - scissor[1]
+	if x1 < 0 || y1 < 0 || x0 >= int(width) || y0 >= int(height) {
+		return false, 0, 0, 0, 0
+	}
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 >= int(width) {
+		x1 = int(width) - 1
+	}
+	if y1 >= int(height) {
+		y1 = int(height) - 1
+	}
+	if x0 > x1 || y0 > y1 {
+		return false, 0, 0, 0, 0
+	}
+	return true, u32(x0), u32(y0), u32(x1), u32(y1)
+}
+
+fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_min_y u32, sc_max_x u32, sc_max_y u32) []u32 {
+	mut d := []u32{len: 80} // 320 bytes
+	// BLEND_STATE at offset 0 (3 dwords): header + one entry.
 	d[0] = 0
-	d[1] = 0
+	if state.blend_enabled {
+		d[1] = (u32(1) << 31) | ((state.blend_src & 0x1f) << 26) | ((state.blend_dst & 0x1f) << 21) | ((state.blend_src & 0x1f) << 13) | ((state.blend_dst & 0x1f) << 8)
+	} else {
+		d[1] = 0
+	}
 	d[2] = (u32(1) << 0) | (u32(1) << 1) | (u32(2) << 2)
 	// COLOR_CALC_STATE at offset 64: 6 zero dwords.
 	// CC_VIEWPORT at offset 128: min depth 0.0, max depth 1.0.
@@ -147,10 +224,10 @@ fn make_dynamic_state(height u32, viewport [4]int) []u32 {
 	d[33] = fbits(1.0)
 	// SF_CLIP_VIEWPORT at offset 192: NDC -> screen, Y flipped. The GL
 	// viewport origin is bottom-left; convert it to the surface's top-left.
-	x0 := f32(viewport[0])
-	y0 := f32(height) - (f32(viewport[1]) + f32(viewport[3]))
-	vw := f32(viewport[2])
-	vh := f32(viewport[3])
+	x0 := f32(state.viewport[0])
+	y0 := f32(height) - (f32(state.viewport[1]) + f32(state.viewport[3]))
+	vw := f32(state.viewport[2])
+	vh := f32(state.viewport[3])
 	d[48] = fbits(vw * 0.5)
 	d[49] = fbits(-vh * 0.5)
 	d[50] = fbits(1.0)
@@ -165,6 +242,17 @@ fn make_dynamic_state(height u32, viewport [4]int) []u32 {
 	d[61] = fbits(x0 + vw - 1.0)
 	d[62] = fbits(y0)
 	d[63] = fbits(y0 + vh - 1.0)
+	// SCISSOR_RECT at offset 256 (2 dwords).
+	_ = width
+	d[64] = (sc_min_y << 16) | sc_min_x
+	d[65] = (sc_max_y << 16) | sc_max_x
+	// SAMPLER_STATE at offset 288 (4 dwords, 32-byte aligned).
+	filt := if state.tex_linear { u32(1) } else { u32(0) } // 0=NEAREST, 1=LINEAR
+	addr := if state.tex_clamp { u32(2) } else { u32(0) } // 2=CLAMP, 0=WRAP
+	d[72] = (filt << 17) | (filt << 14)
+	d[73] = 0
+	d[74] = 0
+	d[75] = (addr << 6) | (addr << 3) | addr
 	return d
 }
 
@@ -176,12 +264,15 @@ fn emit_vertex_buffers(mut b Batch, vbo &drm.Buffer, pitch u32, size u32) {
 }
 
 fn emit_vertex_elements(mut b Batch) {
-	b.emit(h(so_vertex_elements, 5))
+	b.emit(h(so_vertex_elements, 7))
 	// Element 0: position, R32G32B32A32_FLOAT (format 0), offset 0, buffer 0.
 	b.emit(u32(1) << 25)
 	b.emit((u32(1) << 28) | (u32(1) << 24) | (u32(1) << 20) | (u32(1) << 16))
 	// Element 1: colour, same format, offset 16 bytes, buffer 0.
 	b.emit((u32(1) << 25) | 16)
+	b.emit((u32(1) << 28) | (u32(1) << 24) | (u32(1) << 20) | (u32(1) << 16))
+	// Element 2: texcoord, same format, offset 32 bytes, buffer 0.
+	b.emit((u32(1) << 25) | 32)
 	b.emit((u32(1) << 28) | (u32(1) << 24) | (u32(1) << 20) | (u32(1) << 16))
 }
 
@@ -220,12 +311,16 @@ fn emit_disabled_stages(mut b Batch) {
 	}
 }
 
-fn emit_ps(mut b Batch, kernel_off u32) {
+fn emit_ps(mut b Batch, kernel_off u32, textured bool) {
 	b.emit(h(so_ps, 12))
 	b.emit(kernel_off)
 	b.emit(0)
-	// Binding table entry count 1, sampler count 0.
-	b.emit(u32(1) << 18)
+	// Binding table entry count (1 or 2), sampler count (0 or 1).
+	if textured {
+		b.emit((u32(1) << 27) | (u32(2) << 18))
+	} else {
+		b.emit(u32(1) << 18)
+	}
 	b.emit(0)
 	b.emit(0) // scratch
 	b.emit(u32(1) | (u32(63) << 23)) // 8 pixel dispatch, 64 threads
@@ -236,18 +331,35 @@ fn emit_ps(mut b Batch, kernel_off u32) {
 	b.emit(0) // kernel 2
 }
 
-// Draws the vertices as a triangle list into the linear R8G8B8A8 target with a
-// constant colour. The caller must wait on the target BO before reading it.
-pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32, pitch u32, viewport [4]int, vertices []Vertex) ! {
+// Draws the vertices as a triangle list with full pipeline state (viewport,
+// scissor, alpha blending, optional 2D texture). The caller must wait on the
+// target BO before reading it.
+pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32, pitch u32, state DrawState, vertices []Vertex) ! {
 	if width == 0 || height == 0 {
 		return error('gen9: invalid target size')
 	}
-	if viewport[2] <= 0 || viewport[3] <= 0 {
+	if state.viewport[2] <= 0 || state.viewport[3] <= 0 {
 		return error('gen9: empty viewport')
 	}
 	count := (vertices.len / 3) * 3
 	if count < 3 {
 		return error('gen9: triangle draw needs at least 3 vertices')
+	}
+	textured := state.textured && state.tex_bo != unsafe { nil } && state.tex_width > 0 && state.tex_height > 0
+
+	mut sc_min_x := u32(0)
+	mut sc_min_y := u32(0)
+	mut sc_max_x := width - 1
+	mut sc_max_y := height - 1
+	if state.scissor_enabled {
+		ok, sx0, sy0, sx1, sy1 := clamp_scissor_rect(width, height, state.scissor)
+		if !ok {
+			return
+		}
+		sc_min_x = sx0
+		sc_min_y = sy0
+		sc_max_x = sx1
+		sc_max_y = sy1
 	}
 
 	// Shader code: VS at offset 0, PS at the next 64-byte boundary.
@@ -256,7 +368,7 @@ pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32
 		instr_buf.unref()
 	}
 	vs := build_vs_kernel()
-	ps := build_ps_attr_kernel()
+	ps := if textured { build_ps_tex_kernel() } else { build_ps_attr_kernel() }
 	mut code := []u32{}
 	for word in vs {
 		code << word
@@ -270,47 +382,62 @@ pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32
 	}
 	instr_buf.write(code.data, u64(code.len * 4))!
 
-	// Surface state + single-entry binding table at offset 64.
+	// Surface state: SS0 (render target) at offset 0, SS1 (texture) at offset 64,
+	// binding table at offset 128.
 	surf_buf := mgr.alloc('mesa-v surface state', 4096, 4096)!
 	defer {
 		surf_buf.unref()
 	}
-	ss := make_surface_state(target, width, height, pitch)
-	mut surf_words := []u32{len: 17}
+	ss_rt := make_surface_state(target, state.rt_format, width, height, pitch, scs_rgba)
+	mut surf_words := []u32{len: 34}
 	for i in 0 .. 16 {
-		surf_words[i] = ss[i]
+		surf_words[i] = ss_rt[i]
 	}
-	surf_words[16] = 0 // binding table entry 0 -> surface state offset 0
+	if textured {
+		ss_tex := make_surface_state(state.tex_bo, state.tex_format, state.tex_width, state.tex_height, state.tex_pitch, state.tex_scs)
+		for i in 0 .. 16 {
+			surf_words[16 + i] = ss_tex[i]
+		}
+	}
+	surf_words[32] = 0 // binding table entry 0 -> SS0 (offset 0)
+	surf_words[33] = 64 // binding table entry 1 -> SS1 (offset 64)
 	surf_buf.write(surf_words.data, u64(surf_words.len * 4))!
-	// The surface state's base address points at the render target. Emit this
-	// relocation before the batch references surf_buf (libdrm forbids adding a
-	// reloc to an object already used as a relocation target).
+	// Emit surface relocations before the batch references surf_buf (libdrm
+	// forbids adding a reloc to an object already used as a relocation target).
 	surf_buf.emit_reloc(32, target, 0, drm.domain_render, drm.domain_render)!
+	if textured {
+		surf_buf.emit_reloc(96, state.tex_bo, 0, drm.domain_sampler, 0)!
+	}
 
-	// Dynamic state: blend, colour calc, CC viewport, SF clip viewport.
+	// Dynamic state: blend, colour calc, CC viewport, SF clip viewport, scissor, sampler.
 	dyn_buf := mgr.alloc('mesa-v dynamic state', 4096, 4096)!
 	defer {
 		dyn_buf.unref()
 	}
-	dyn_words := make_dynamic_state(height, viewport)
+	dyn_words := make_dynamic_state(width, height, state, sc_min_x, sc_min_y, sc_max_x, sc_max_y)
 	dyn_buf.write(dyn_words.data, u64(dyn_words.len * 4))!
 
-	// Vertex buffer: vec4 position + vec4 colour per vertex.
-	vbo := mgr.alloc('mesa-v vertices', u64(count) * 32, 64)!
+	// Vertex buffer: vec4 position + vec4 colour + vec4 texcoord(u, v, 0, 1) per vertex (48 bytes).
+	vbo := mgr.alloc('mesa-v vertices', u64(count) * 48, 64)!
 	defer {
 		vbo.unref()
 	}
-	mut vwords := []u32{len: count * 8}
+	mut vwords := []u32{len: count * 12}
 	for i in 0 .. count {
 		v := vertices[i]
-		vwords[i * 8 + 0] = fbits(v.x)
-		vwords[i * 8 + 1] = fbits(v.y)
-		vwords[i * 8 + 2] = fbits(v.z)
-		vwords[i * 8 + 3] = fbits(v.w)
-		vwords[i * 8 + 4] = fbits(v.r)
-		vwords[i * 8 + 5] = fbits(v.g)
-		vwords[i * 8 + 6] = fbits(v.b)
-		vwords[i * 8 + 7] = fbits(v.a)
+		base := i * 12
+		vwords[base + 0] = fbits(v.x)
+		vwords[base + 1] = fbits(v.y)
+		vwords[base + 2] = fbits(v.z)
+		vwords[base + 3] = fbits(v.w)
+		vwords[base + 4] = fbits(v.r)
+		vwords[base + 5] = fbits(v.g)
+		vwords[base + 6] = fbits(v.b)
+		vwords[base + 7] = fbits(v.a)
+		vwords[base + 8] = fbits(v.u)
+		vwords[base + 9] = fbits(v.v)
+		vwords[base + 10] = fbits(0.0)
+		vwords[base + 11] = fbits(1.0)
 	}
 	vbo.write(vwords.data, u64(vwords.len * 4))!
 
@@ -321,7 +448,7 @@ pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32
 	b.ring = drm.exec_render
 
 	// Invalidate caches and switch to the 3D pipeline.
-	pre_flags := pc_cs_stall | pc_vf_cache_invalidate | pc_state_cache_invalidate | pc_constant_cache_invalidate | pc_instruction_cache_invalidate
+	pre_flags := pc_cs_stall | pc_vf_cache_invalidate | pc_state_cache_invalidate | pc_constant_cache_invalidate | pc_texture_cache_invalidate | pc_instruction_cache_invalidate
 	emit_pipe_control(mut b, pre_flags)
 	b.emit(pipeline_select_3d)
 	emit_state_base_address(mut b, &surf_buf, &dyn_buf, &instr_buf)
@@ -344,7 +471,7 @@ pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32
 	b.emit(empty_start << 25)
 
 	// Vertex fetch.
-	emit_vertex_buffers(mut b, &vbo, 32, u32(count * 32))
+	emit_vertex_buffers(mut b, &vbo, 48, u32(count * 48))
 	emit_vertex_elements(mut b)
 	b.emit(h(so_vf, 2))
 	b.emit(0)
@@ -372,35 +499,43 @@ pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32
 	b.emit(0)
 	b.emit(0)
 	b.emit(0)
+	num_attrs := if textured { u32(2) } else { u32(1) }
 	b.emit(h(so_sbe, 6))
-	b.emit((u32(1) << 5) | (u32(1) << 11) | (u32(1) << 21) | (u32(1) << 22) | (u32(1) << 28) | (u32(1) << 29))
+	b.emit((u32(1) << 5) | (u32(1) << 11) | (u32(1) << 21) | (num_attrs << 22) | (u32(1) << 28) | (u32(1) << 29))
 	b.emit(0) // point sprite enable
 	b.emit(0) // constant interpolation off (smooth)
-	b.emit(3) // attr 0 active component format = XYZW
+	b.emit(if textured { u32(0x0f) } else { u32(3) }) // XYZW for attr 0 (and attr 1 if textured)
 	b.emit(0) // attrs 16-31 disabled
 	b.emit(h(so_sbe_swiz, 11))
-	for _ in 0 .. 10 {
+	b.emit(u32(1) << 16) // attr 0 <- src 0 (color), attr 1 <- src 1 (texcoord)
+	for _ in 0 .. 9 {
 		b.emit(0)
 	}
 	b.emit(h(so_wm, 2))
 	b.emit((u32(1) << 31) | (u32(1) << 11)) // statistics + perspective pixel barycentrics
 
-	// Viewports and drawing rectangle.
+	// Viewports, scissor, and drawing rectangle.
 	b.emit(h(so_viewport_sf_clip, 2))
 	b.emit(192) // SF_CLIP_VIEWPORT offset in dynamic state
 	b.emit(h(so_viewport_cc, 2))
 	b.emit(128) // CC_VIEWPORT offset in dynamic state
+	b.emit(h(so_scissor_state_pointers, 2))
+	b.emit(256) // SCISSOR_RECT offset in dynamic state
 	b.emit(h1(so_drawing_rectangle, 4))
-	b.emit(0)
-	b.emit(((height - 1) << 16) | (width - 1))
+	b.emit((sc_min_y << 16) | sc_min_x)
+	b.emit((sc_max_y << 16) | sc_max_x)
 	b.emit(0)
 
 	// Pixel stage.
-	emit_ps(mut b, ps_off)
+	emit_ps(mut b, ps_off, textured)
 	b.emit(h(so_ps_extra, 2))
 	b.emit((u32(1) << 31) | (u32(1) << 8)) // pixel shader valid + attribute enable
 	b.emit(h(so_ps_blend, 2))
-	b.emit(u32(1) << 30) // has writeable RT
+	if state.blend_enabled {
+		b.emit((u32(1) << 30) | (u32(1) << 29) | ((state.blend_src & 0x1f) << 24) | ((state.blend_dst & 0x1f) << 19) | ((state.blend_src & 0x1f) << 14) | ((state.blend_dst & 0x1f) << 9))
+	} else {
+		b.emit(u32(1) << 30) // has writeable RT
+	}
 	b.emit(h(so_cc_state_pointers, 2))
 	b.emit(64 | 1) // COLOR_CALC_STATE offset 64, pointer valid
 	b.emit(h(so_blend_state_pointers, 2))
@@ -421,9 +556,9 @@ pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32
 
 	// Binding table and sampler state pointers.
 	b.emit(h(so_binding_table_pointers_ps, 2))
-	b.emit(64)
+	b.emit(128)
 	b.emit(h(so_sampler_state_pointers_ps, 2))
-	b.emit(0)
+	b.emit(if textured { u32(288) } else { u32(0) })
 
 	// 3DPRIMITIVE (TRILIST, sequential vertices).
 	b.emit(gfxpipe_header(3, 3, 0, 5))
@@ -438,4 +573,12 @@ pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32
 	emit_pipe_control(mut b, pc_cs_stall | pc_render_target_cache_flush | pc_dc_flush_enable)
 	b.finish()
 	b.submit()!
+}
+
+// Draws the vertices as a triangle list into the linear R8G8B8A8 target with
+// the given viewport. The caller must wait on the target BO before reading it.
+pub fn draw_triangles(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32, pitch u32, viewport [4]int, vertices []Vertex) ! {
+	draw_triangles_state(mgr, target, width, height, pitch, DrawState{
+		viewport: viewport
+	}, vertices)!
 }

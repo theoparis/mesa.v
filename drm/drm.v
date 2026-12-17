@@ -4,6 +4,8 @@ import os
 
 #flag -ldrm_intel
 #flag -ldrm
+#pkgconfig libdrm
+#include <intel_bufmgr.h>
 
 // Until the raw i915 ABI is implemented in V, libdrm provides the GEM
 // allocation and execbuffer transport. All command encoding and device logic

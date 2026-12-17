@@ -20,9 +20,11 @@ const eu_width_8 = u32(3)
 const eu_vstride_8 = u32(4)
 
 const eu_op_mov = u32(1)
+const eu_op_mul = u32(65)
 const eu_op_send = u32(49)
 const eu_op_pln = u32(90)
 
+const eu_sfid_sampler = u32(2)
 const eu_sfid_render_cache = u32(5)
 const eu_sfid_urb = u32(6)
 
@@ -93,6 +95,14 @@ fn eu_mov_imm_f(dst u32, imm f32) [4]u32 {
 	return inst
 }
 
+fn eu_mul_grf(dst u32, src0 u32, src1 u32) [4]u32 {
+	mut inst := eu_base(eu_op_mul, eu_exec_simd8)
+	eu_set_dst(mut inst, eu_rf_grf, eu_ty_f, dst, 0, eu_hstride_1)
+	eu_set_src0_grf(mut inst, eu_ty_f, src0, 0, eu_vstride_8, eu_width_8, eu_hstride_1)
+	eu_set_src1_grf(mut inst, eu_ty_f, src1, 0, eu_vstride_8, eu_width_8, eu_hstride_1)
+	return inst
+}
+
 // Plane interpolation: dst = setup.r + setup.g * bary_u + setup.b * bary_v.
 // setup is a replicated 4-tuple at .0 or .4; bary is the SIMD8 pair at g2/g3.
 fn eu_pln(exec u32, dst u32, setup_reg u32, setup_subreg u32, bary_reg u32) [4]u32 {
@@ -100,6 +110,16 @@ fn eu_pln(exec u32, dst u32, setup_reg u32, setup_subreg u32, bary_reg u32) [4]u
 	eu_set_dst(mut inst, eu_rf_grf, eu_ty_f, dst, 0, eu_hstride_1)
 	eu_set_src0_grf(mut inst, eu_ty_f, setup_reg, setup_subreg, 0, 0, 0)
 	eu_set_src1_grf(mut inst, eu_ty_f, bary_reg, 0, eu_vstride_8, eu_width_8, eu_hstride_1)
+	return inst
+}
+
+fn eu_send_grf(sfid u32, dst_grf u32, src_grf u32, desc u32) [4]u32 {
+	mut inst := eu_base(eu_op_send, eu_exec_simd8)
+	eu_set_bits(mut inst, 27, 24, sfid)
+	eu_set_dst(mut inst, eu_rf_grf, eu_ty_ud, dst_grf, 0, eu_hstride_1)
+	eu_set_src0_grf(mut inst, eu_ty_ud, src_grf, 0, eu_vstride_8, eu_width_8, eu_hstride_1)
+	eu_set_bits(mut inst, 90, 89, eu_rf_imm)
+	inst[3] = desc
 	return inst
 }
 
@@ -118,6 +138,11 @@ fn eu_urb_write_desc(mlen u32, offset u32, eot bool) u32 {
 	return (if eot { u32(1) << 31 } else { u32(0) }) | (mlen << 25) | (u32(1) << 19) | (offset << 4) | eu_urb_op_simd8_write
 }
 
+fn eu_sampler_sample_desc(bti u32, sampler u32, mlen u32, rlen u32) u32 {
+	// Gen9 Sampler SIMD8 'sample' (msg_type=0, simd_mode=1 (SIMD8), header_present=0).
+	return (mlen << 25) | (rlen << 20) | (u32(1) << 17) | ((sampler & 0xf) << 8) | (bti & 0xff)
+}
+
 fn eu_rt_write_desc(mlen u32, bti u32) u32 {
 	return (u32(1) << 31) | (mlen << 25) | (eu_rt_msg_type << 14) | (u32(1) << 12) | (eu_rt_mode_simd8_lo << 8) | (bti & 0xff)
 }
@@ -129,45 +154,73 @@ fn eu_append(mut kernel []u32, inst [4]u32) {
 	kernel << inst[3]
 }
 
-// Pass-through vertex shader used by the triangle path. It reads the VF
-// deinterleaved payload (position g2-g5, colour g6-g9), writes the VUE header +
-// position with one URB message and the colour with a second (max 8 phases per
-// URB write), then ends the thread.
+// Pass-through vertex shader used by the 3D pipeline. It reads the VF
+// deinterleaved payload (position g2-g5, colour g6-g9, texcoord g10-g13),
+// writes the VUE header + position with one URB message and the colour +
+// texcoord with a second (max 8 data phases per URB write), then ends the thread.
 pub fn build_vs_kernel() []u32 {
 	mut k := []u32{}
 	// URB return handles from R1.
-	eu_append(mut k, eu_mov_grf(eu_ty_ud, 10, 1))
+	eu_append(mut k, eu_mov_grf(eu_ty_ud, 14, 1))
 	// VUE header (DW0-DW3) zeroed.
-	eu_append(mut k, eu_mov_imm_f(11, 0.0))
-	eu_append(mut k, eu_mov_imm_f(12, 0.0))
-	eu_append(mut k, eu_mov_imm_f(13, 0.0))
-	eu_append(mut k, eu_mov_imm_f(14, 0.0))
+	eu_append(mut k, eu_mov_imm_f(15, 0.0))
+	eu_append(mut k, eu_mov_imm_f(16, 0.0))
+	eu_append(mut k, eu_mov_imm_f(17, 0.0))
+	eu_append(mut k, eu_mov_imm_f(18, 0.0))
 	// Clip-space position (DW4-DW7).
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 15, 2))
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 16, 3))
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 17, 4))
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 18, 5))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 19, 2))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 20, 3))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 21, 4))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 22, 5))
 	// Header + position: mlen 9 (1 header + 8 data GRFs), offset 0, not EOT.
-	eu_append(mut k, eu_send_eot(eu_sfid_urb, 10, eu_urb_write_desc(9, 0, false)))
-	// Second write: handles again then colour, offset 2 (DW8), mlen 5, EOT.
-	eu_append(mut k, eu_mov_grf(eu_ty_ud, 19, 1))
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 20, 6))
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 21, 7))
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 22, 8))
-	eu_append(mut k, eu_mov_grf(eu_ty_f, 23, 9))
-	eu_append(mut k, eu_send_eot(eu_sfid_urb, 19, eu_urb_write_desc(5, 2, true)))
+	eu_append(mut k, eu_send_eot(eu_sfid_urb, 14, eu_urb_write_desc(9, 0, false)))
+	// Second write: handles again then colour (DW8-DW11) + texcoord (DW12-DW15), offset 2 (DW8), mlen 9, EOT.
+	eu_append(mut k, eu_mov_grf(eu_ty_ud, 23, 1))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 24, 6))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 25, 7))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 26, 8))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 27, 9))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 28, 10))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 29, 11))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 30, 12))
+	eu_append(mut k, eu_mov_grf(eu_ty_f, 31, 13))
+	eu_append(mut k, eu_send_eot(eu_sfid_urb, 23, eu_urb_write_desc(9, 2, true)))
 	return k
 }
 
 // Interpolated-colour SIMD8 pixel shader. With BIM_PERSPECTIVE_PIXEL the PS
 // payload is g0/g1 header, g2/g3 barycentrics, and attribute-0 plane setup at
-// g4/g5. Each RGB channel is interpolated with PLN; alpha is opaque.
+// g4/g5. Each RGBA channel is interpolated with PLN.
 pub fn build_ps_attr_kernel() []u32 {
 	mut k := []u32{}
 	eu_append(mut k, eu_pln(eu_exec_simd8, 10, 4, 0, 2)) // R <- g4.0
 	eu_append(mut k, eu_pln(eu_exec_simd8, 11, 4, 16, 2)) // G <- g4.4
 	eu_append(mut k, eu_pln(eu_exec_simd8, 12, 5, 0, 2)) // B <- g5.0
-	eu_append(mut k, eu_mov_imm_f(13, 1.0))
+	eu_append(mut k, eu_pln(eu_exec_simd8, 13, 5, 16, 2)) // A <- g5.4
+	eu_append(mut k, eu_send_eot(eu_sfid_render_cache, 10, eu_rt_write_desc(4, 0)))
+	return k
+}
+
+// Textured + vertex-colour modulated SIMD8 pixel shader.
+// PS payload: g0/g1 header, g2/g3 barycentrics, attr-0 (RGBA) at g4/g5,
+// attr-1 (UV) at g6/g7. Samples BTI 1 with sampler 0 and outputs v_color * tex.
+pub fn build_ps_tex_kernel() []u32 {
+	mut k := []u32{}
+	// Interpolate UV into g8/g9.
+	eu_append(mut k, eu_pln(eu_exec_simd8, 8, 6, 0, 2)) // U <- g6.0
+	eu_append(mut k, eu_pln(eu_exec_simd8, 9, 6, 16, 2)) // V <- g6.4
+	// Sample texture (BTI 1, sampler 0, mlen=2 (u,v), rlen=4 (rgba)) -> g14..g17.
+	eu_append(mut k, eu_send_grf(eu_sfid_sampler, 14, 8, eu_sampler_sample_desc(1, 0, 2, 4)))
+	// Interpolate vertex RGBA into g10..g13.
+	eu_append(mut k, eu_pln(eu_exec_simd8, 10, 4, 0, 2)) // R <- g4.0
+	eu_append(mut k, eu_pln(eu_exec_simd8, 11, 4, 16, 2)) // G <- g4.4
+	eu_append(mut k, eu_pln(eu_exec_simd8, 12, 5, 0, 2)) // B <- g5.0
+	eu_append(mut k, eu_pln(eu_exec_simd8, 13, 5, 16, 2)) // A <- g5.4
+	// Modulate vertex color by sampled texel.
+	eu_append(mut k, eu_mul_grf(10, 10, 14))
+	eu_append(mut k, eu_mul_grf(11, 11, 15))
+	eu_append(mut k, eu_mul_grf(12, 12, 16))
+	eu_append(mut k, eu_mul_grf(13, 13, 17))
 	eu_append(mut k, eu_send_eot(eu_sfid_render_cache, 10, eu_rt_write_desc(4, 0)))
 	return k
 }

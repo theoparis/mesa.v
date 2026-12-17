@@ -10,26 +10,38 @@ implements a minimal EGL + OpenGL 1.0 clear/readback and GPU triangle path.
 
 ## Current state
 
-- **Kernel transport (`drm/`)**: opens the i915 render node, allocates GEM
-  buffers, maps them, emits relocations, and submits execbuffers. `libdrm` /
-  `libdrm_intel` are used for this transport only; command encoding and driver
-  state are in V. The raw i915 ABI can replace this layer later.
+- **Kernel transport (`drm/`)**: opens the i915 render node (or KMS primary node
+  for zero-copy window surfaces), allocates GEM buffers, maps them, emits
+  relocations, submits execbuffers, and presents via DRM KMS (`drmModeSetCrtc` /
+  `drmModePageFlip`). `libdrm` / `libdrm_intel` are used for this transport
+  only; command encoding and driver state are in V.
 - **Gen9 command encoding (`intel/gen9/`)**: MI_STORE_DWORD_IMM,
-  XY_COLOR_BLT, and a real 3D render pipeline (STATE_BASE_ADDRESS, surface
-  state, dynamic state, VS/PS EU kernels, vertex fetch, 3DPRIMITIVE), with
-  8-byte batch alignment required by i915.
-- **OpenGL/EGL subset (`gl/`)**: EGL 1.4 pbuffer setup, OpenGL context state,
-  `glClear`, `glReadPixels`, viewport/scissor, `glGetString`, `glGetIntegerv`,
-  `glGetError`, `glFlush`, `glFinish`, plus immediate-mode triangles:
-  `glBegin`/`glEnd`, `glVertex2f`/`glVertex3f`/`glVertex4f`,
-  `glColor3f`/`glColor4f`, per-vertex RGB interpolation, and a 3D viewport
-  transform driven by `glViewport`.
-- **Probes**:
+  XY_COLOR_BLT, and a 3D render pipeline (STATE_BASE_ADDRESS, surface state,
+  dynamic state with BLEND_STATE & SAMPLER_STATE, VS/PS EU kernels including
+  hardware texture sampling via SFID_SAMPLER, vertex fetch, hardware scissor via
+  3DSTATE_DRAWING_RECTANGLE, 3DPRIMITIVE), with 8-byte batch alignment required
+  by i915.
+- **OpenGL/EGL subset (`gl/`)**: EGL 1.4 pbuffer & zero-copy double-buffered
+  KMS window surfaces (`eglCreateWindowSurface`, `eglSwapBuffers`), OpenGL
+  context state, `glClear`, `glReadPixels`, viewport/3D scissor, hardware alpha
+  blending (`GL_BLEND`, `glBlendFunc`), 2D textures (`GL_RGBA` & `GL_ALPHA`/R8,
+  `glTexImage2D`, `glTexSubImage2D`), matrix stack (`glMatrixMode`,
+  `glLoadIdentity`, `glOrtho`, `glPushMatrix`/`glPopMatrix`), `GL_TRIANGLES`,
+  `GL_QUADS`, vertex arrays (`glDrawArrays`), `glGetString`, `glGetIntegerv`,
+  `glGetError`, `glFlush`, `glFinish`.
+- **Probes & Console**:
   - `cmd/mvprobe`: no-op submit, GPU memory write, and 64x64 BLT clear.
   - `cmd/mvgltest`: EGL pbuffer + OpenGL clear, scissored clear, readback.
   - `cmd/mvtriangle`: EGL pbuffer + GPU-rasterized interpolated-color
     triangle in a non-full viewport, pixel checks, and PPM output
     (`/tmp/mvtriangle.ppm`).
+  - `cmd/mvtextest`: `glOrtho`, `GL_QUADS`, 3D hardware scissor, alpha blending,
+    `GL_RGBA` texture, and `GL_ALPHA` (`R8_UNORM`) glyph atlas rendering with
+    `vlib/text`.
+  - `cmd/mvcon`: Pure-V `kmscon` alternative using `mesa-v` zero-copy KMS
+    window surfaces (or `--headless` pbuffer) + `vlib/text` glyph atlas +
+    VT100/ANSI/256-color/TrueColor/UTF-8 terminal + POSIX PTY + raw tty/`evdev`
+    input.
 
 The GL implementation exports `libGL.so.1` and `libEGL.so.1` names through one
 shared object (`libmesa_v.so.0`) so both APIs share process state.
@@ -43,12 +55,14 @@ Requirements on the build host: V (0.5.x) and a C compiler. On the target:
 No Mesa, LLVM, or SPIR-V translator is required.
 
 ```sh
-make          # builds mvprobe and mvgltest + lib/libmesa_v.so.0
+make          # builds mvprobe, mvgltest, mvtriangle, mvtextest, mvdisplay, mvcon
 make lib      # builds only the shared library
 make probe    # builds the low-level GPU probe
 make gltest   # builds the EGL/OpenGL probe
 make triangle # builds the triangle demo
+make textest  # builds the scissor/blend/texture/text probe
 make display  # builds the timed KMS presenter
+make con      # builds the pure-V kmscon alternative (mvcon)
 ```
 
 ## Run on the i915 host
@@ -56,8 +70,11 @@ make display  # builds the timed KMS presenter
 ```sh
 make remote-probe
 make remote-gl
-make remote-triangle   # also copies /tmp/mvtriangle.ppm to build/mvtriangle.ppm
-make remote-display DURATION=10 # render, display temporarily, then restore
+make remote-triangle     # also copies /tmp/mvtriangle.ppm to build/mvtriangle.ppm
+make remote-textest      # also copies /tmp/mvtextest.ppm to build/mvtextest.ppm
+make remote-con-headless # runs mvcon headlessly and copies build/mvcon.ppm
+make remote-con-demo DURATION=10 # live KMS console demo, restores display
+make remote-display DURATION=10  # render, display temporarily, then restore
 make remote-test REMOTE=user@host
 ```
 
@@ -78,21 +95,20 @@ gl/             EGL and OpenGL entry points
 cmd/mvprobe/    kernel/GPU bring-up probe
 cmd/mvgltest/   EGL/OpenGL clear/readback probe
 cmd/mvtriangle/ GPU triangle demo
+cmd/mvtextest/  3D scissor, blend, texture, and vlib/text probe
 cmd/mvdisplay/  timed KMS image presenter
+cmd/mvcon/      pure-V kmscon alternative (OpenGL + KMS + vlib/text)
 ```
 
 ## Current GL limits
 
-- One RGBA8 pbuffer config; no depth, stencil, or multisampling.
-- Immediate mode supports `GL_TRIANGLES` only with unpremultiplied NDC vertex
-  coordinates (identity transforms). Colour is interpolated across each
-  triangle; alpha is currently fixed at 1.0.
-- `glViewport` affects 3D draws through the SF viewport transform.
-  `glScissor`/`GL_SCISSOR_TEST` still apply only to `glClear` (BLT), not to
-  3D primitives.
-- `glClear` is synchronous and still uses the BLT ring.
-- No textures, shaders, VBOs/VAOs, indexed draws, EGL window surfaces, or GLX.
-  KMS presentation is currently a separate image-copy demo.
+- One RGBA8/BGRA8 config; no depth, stencil, or multisampling.
+- Fixed-function pipeline supports `GL_TRIANGLES` and `GL_QUADS` with
+  `glOrtho`/matrix stack, smooth RGBA interpolation, 3D hardware scissor,
+  hardware alpha blending, and 2D `GL_RGBA`/`GL_ALPHA` textures.
+- `glClear` is synchronous and uses the BLT ring.
+- No GLSL shader compiler, VBO handles (`glGenBuffers`), depth/stencil buffers,
+  or GLX yet.
 
 ## Next milestones
 

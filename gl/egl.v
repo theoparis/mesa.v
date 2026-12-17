@@ -3,6 +3,7 @@ module gl
 import drm
 
 #flag -ldl
+#include <dlfcn.h>
 
 fn C.dlsym(handle voidptr, symbol &char) voidptr
 
@@ -55,26 +56,49 @@ const egl_client_apis = i32(0x308d)
 const egl_draw = i32(0x3059)
 const egl_read = i32(0x305a)
 
+const egl_platform_gbm_mesa = u32(0x31d7)
 const egl_platform_surfaceless_mesa = u32(0x31dd)
+const egl_bad_native_window = u32(0x300b)
+
+fn resolve_kms_handle(ptr voidptr) ?&drm.KmsDisplay {
+	if ptr == unsafe { nil } {
+		return none
+	}
+	h := unsafe { &drm.KmsNativeHandle(ptr) }
+	if h.magic != drm.kms_native_magic || h.kms == unsafe { nil } {
+		return none
+	}
+	return h.kms
+}
 
 @[export: 'eglGetDisplay']
 pub fn mv_egl_get_display(display_id voidptr) voidptr {
-	if display_id != unsafe { nil } {
+	if display_id == unsafe { nil } {
+		d := get_default_display()
+		if !g_display.initialized {
+			g_display.kms = unsafe { nil }
+		}
+		return d
+	}
+	kms := resolve_kms_handle(display_id) or {
 		set_egl_error(egl_bad_display)
 		return unsafe { nil }
 	}
-	return get_default_display()
+	d := get_default_display()
+	if !g_display.initialized {
+		g_display.kms = kms
+	}
+	return d
 }
 
 @[export: 'eglGetPlatformDisplay']
 pub fn mv_egl_get_platform_display(platform u32, native_display voidptr, attrib_list &i64) voidptr {
-	_ = native_display
 	_ = attrib_list
-	if platform != 0 && platform != egl_platform_surfaceless_mesa {
+	if platform != 0 && platform != egl_platform_surfaceless_mesa && platform != egl_platform_gbm_mesa {
 		set_egl_error(egl_bad_parameter)
 		return unsafe { nil }
 	}
-	return get_default_display()
+	return mv_egl_get_display(native_display)
 }
 
 fn get_default_display() voidptr {
@@ -93,19 +117,32 @@ pub fn mv_egl_initialize(dpy voidptr, major &i32, minor &i32) u32 {
 	}
 	mut disp := g_display
 	if !disp.initialized {
-		fd := drm.open_default_render_node() or {
-			set_egl_error(egl_not_initialized)
-			return egl_false
+		if disp.kms != unsafe { nil } {
+			mgr := drm.new_bufmgr(disp.kms.fd) or {
+				set_egl_error(egl_not_initialized)
+				return egl_false
+			}
+			disp.fd = disp.kms.fd
+			disp.owns_fd = false
+			disp.mgr = mgr
+			disp.mgr_valid = true
+			disp.initialized = true
+		} else {
+			fd := drm.open_default_render_node() or {
+				set_egl_error(egl_not_initialized)
+				return egl_false
+			}
+			mgr := drm.new_bufmgr(fd) or {
+				drm.close_fd(fd)
+				set_egl_error(egl_not_initialized)
+				return egl_false
+			}
+			disp.fd = fd
+			disp.owns_fd = true
+			disp.mgr = mgr
+			disp.mgr_valid = true
+			disp.initialized = true
 		}
-		mgr := drm.new_bufmgr(fd) or {
-			drm.close_fd(fd)
-			set_egl_error(egl_not_initialized)
-			return egl_false
-		}
-		disp.fd = fd
-		disp.mgr = mgr
-		disp.mgr_valid = true
-		disp.initialized = true
 	}
 	if major != unsafe { nil } {
 		unsafe {
@@ -137,10 +174,12 @@ pub fn mv_egl_terminate(dpy voidptr) u32 {
 		disp.mgr.destroy()
 		disp.mgr_valid = false
 	}
-	if disp.fd > 0 {
+	if disp.owns_fd && disp.fd > 0 {
 		drm.close_fd(disp.fd)
-		disp.fd = 0
 	}
+	disp.fd = 0
+	disp.owns_fd = false
+	disp.kms = unsafe { nil }
 	disp.initialized = false
 	return egl_true
 }
@@ -217,7 +256,7 @@ fn config_matches(attrib_list &i32) !bool {
 				}
 			}
 			egl_surface_type {
-				if val != 0 && (val & egl_pbuffer_bit) == 0 {
+				if val != 0 && (val & (egl_pbuffer_bit | egl_window_bit)) == 0 {
 					return false
 				}
 			}
@@ -334,10 +373,7 @@ pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr,
 			i += 2
 		}
 	}
-	mut ctx := &Context{}
-	ctx.clear_color = [f32(0), 0, 0, 0]!
-	ctx.color = [f32(1), 1, 1, 1]!
-	ctx.pack_alignment = 4
+	mut ctx := new_gl_context()
 	return voidptr(ctx)
 }
 
@@ -412,6 +448,60 @@ pub fn mv_egl_create_pbuffer_surface(dpy voidptr, config voidptr, attrib_list &i
 	return voidptr(surface)
 }
 
+@[export: 'eglCreateWindowSurface']
+pub fn mv_egl_create_window_surface(dpy voidptr, config voidptr, win voidptr, attrib_list &i32) voidptr {
+	_ = attrib_list
+	if !display_ready(dpy) {
+		return unsafe { nil }
+	}
+	if config != voidptr(g_config) {
+		set_egl_error(egl_bad_match)
+		return unsafe { nil }
+	}
+	kms := resolve_kms_handle(win) or { g_display.kms }
+	if kms == unsafe { nil } || kms.width <= 0 || kms.height <= 0 {
+		set_egl_error(egl_bad_native_window)
+		return unsafe { nil }
+	}
+	pitch := ((u32(kms.width) * 4 + 63) / 64) * 64
+	size := u64(pitch) * u64(kms.height)
+	bo0 := g_display.mgr.alloc('egl window 0', size, 4096) or {
+		set_egl_error(egl_bad_alloc)
+		return unsafe { nil }
+	}
+	bo1 := g_display.mgr.alloc('egl window 1', size, 4096) or {
+		bo0.unref()
+		set_egl_error(egl_bad_alloc)
+		return unsafe { nil }
+	}
+	fb0 := kms.add_fb2(&bo0, u32(kms.width), u32(kms.height), pitch) or {
+		bo0.unref()
+		bo1.unref()
+		set_egl_error(egl_bad_alloc)
+		return unsafe { nil }
+	}
+	fb1 := kms.add_fb2(&bo1, u32(kms.width), u32(kms.height), pitch) or {
+		kms.rm_fb(fb0)
+		bo0.unref()
+		bo1.unref()
+		set_egl_error(egl_bad_alloc)
+		return unsafe { nil }
+	}
+	surface := &Surface{
+		display:   g_display
+		width:     kms.width
+		height:    kms.height
+		pitch:     pitch
+		is_bgra:   true
+		is_window: true
+		buffers:   [bo0, bo1]!
+		fb_ids:    [fb0, fb1]!
+		back_idx:  0
+		kms:       kms
+	}
+	return voidptr(surface)
+}
+
 fn current_surface(s voidptr) bool {
 	return s != unsafe { nil } && (s == voidptr(g_draw_surface) || s == voidptr(g_read_surface))
 }
@@ -429,7 +519,21 @@ pub fn mv_egl_destroy_surface(dpy voidptr, surface voidptr) u32 {
 		set_egl_error(egl_bad_current_surface)
 		return egl_false
 	}
-	s := &Surface(surface)
+	mut s := &Surface(surface)
+	if s.is_window {
+		if s.kms != unsafe { nil } {
+			s.kms.restore_crtc()
+		}
+		for i in 0 .. 2 {
+			s.buffers[i].wait(gl_wait_timeout_ns) or {}
+			if s.kms != unsafe { nil } && s.fb_ids[i] != 0 {
+				s.kms.rm_fb(s.fb_ids[i])
+				s.fb_ids[i] = 0
+			}
+			s.buffers[i].unref()
+		}
+		return egl_true
+	}
 	wait_surface(s) or {}
 	s.buffer.unref()
 	return egl_true
@@ -531,7 +635,19 @@ pub fn mv_egl_swap_buffers(dpy voidptr, surface voidptr) u32 {
 		set_egl_error(egl_bad_surface)
 		return egl_false
 	}
-	// Pbuffers have no presentation; GPU work is ordered by the surface BO.
+	mut s := &Surface(surface)
+	if s.is_window && s.kms != unsafe { nil } {
+		idx := s.back_idx
+		s.buffers[idx].wait(gl_wait_timeout_ns) or {
+			set_egl_error(egl_bad_surface)
+			return egl_false
+		}
+		s.kms.present(s.fb_ids[idx]) or {
+			set_egl_error(egl_bad_surface)
+			return egl_false
+		}
+		s.back_idx = 1 - idx
+	}
 	return egl_true
 }
 
