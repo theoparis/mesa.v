@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/@LIBDIR@
+includedir=${prefix}/@INCDIR@
+
+Name: gl
+Description: @DESCRIPTION@
+Version: @VERSION@
+Libs: -L${libdir} -lGL
+Cflags: -I${includedir}

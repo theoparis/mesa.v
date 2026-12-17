@@ -63,7 +63,31 @@ make triangle # builds the triangle demo
 make textest  # builds the scissor/blend/texture/text probe
 make display  # builds the timed KMS presenter
 make con      # builds the pure-V kmscon alternative (mvcon)
+make gbm      # builds libgbm.so.1 (linear i915 GEM allocator)
 ```
+
+The Khronos GL/EGL headers come in as git submodules; clone with
+`git clone --recursive`, or run `git submodule update --init` afterwards.
+
+## Install
+
+```sh
+make install PREFIX=/usr/local                  # or: sudo make install
+make install PREFIX=$HOME/.local DESTDIR=/tmp/stage   # staged install
+```
+
+Installs `libmesa_v.so.0` with `libGL`/`libEGL` soname symlinks,
+`libgbm.so.1`, the Khronos GL/EGL headers plus `gbm.h`, and the `gl.pc`,
+`egl.pc`, and `gbm.pc` pkg-config files, so projects that link via
+`pkg-config --libs gl`, `egl`, or `gbm` pick mesa-v up (e.g. Xlibre's
+glamor, which needs GBM symbols, headers, and `gbm.pc`). `make uninstall`
+removes them.
+
+The GBM implementation is ABI-compatible with Mesa's libgbm for the
+non-surface API: buffers are linear i915 GEM allocations that work on
+render nodes, with PRIME (dma-buf) export/import, full-buffer CPU maps,
+and LINEAR/INVALID modifiers only (explicit-modifier requests fail so
+callers fall back to `gbm_bo_create`).
 
 ## Run on the i915 host
 

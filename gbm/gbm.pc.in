@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/@LIBDIR@
+includedir=${prefix}/@INCDIR@
+
+Name: gbm
+Description: @DESCRIPTION@ (Generic Buffer Manager)
+Version: @VERSION@
+Libs: -L${libdir} -lgbm
+Cflags: -I${includedir}

@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/@LIBDIR@
+includedir=${prefix}/@INCDIR@
+
+Name: egl
+Description: @DESCRIPTION@
+Version: @VERSION@
+Libs: -L${libdir} -lEGL
+Cflags: -I${includedir}

@@ -1,0 +1,6 @@
+[submodule "third_party/OpenGL-Registry"]
+	path = third_party/OpenGL-Registry
+	url = https://github.com/KhronosGroup/OpenGL-Registry
+[submodule "third_party/EGL-Registry"]
+	path = third_party/EGL-Registry
+	url = https://github.com/KhronosGroup/EGL-Registry
