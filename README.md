@@ -90,6 +90,15 @@ swapchain (`lock_front_buffer`/`release_buffer`/`has_free_buffers`), and
 LINEAR/INVALID modifiers only (explicit-modifier requests fail so callers
 fall back to `gbm_bo_create`).
 
+## glvnd EGL vendor ICD
+
+`make install` also drops a glvnd EGL vendor ICD (`libEGL_mesa-v.so.0` +
+`share/glvnd/egl_vendor.d/50_mesa-v.json`), so a system libglvnd
+`libEGL.so.1` dispatches to mesa-v: glamor's `eglGetPlatformDisplayEXT`,
+contexts, surfaceless makecurrent and GL entry-point lookup all go through
+the vendor boundary. GLX vendor dispatch is not provided yet; the X server
+still needs a GLX provider (swrast DRI driver) for the GLX extension.
+
 ## Run on the i915 host
 
 ```sh

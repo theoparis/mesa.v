@@ -60,8 +60,26 @@ const egl_platform_gbm_mesa = u32(0x31d7)
 const egl_platform_surfaceless_mesa = u32(0x31dd)
 const egl_bad_native_window = u32(0x300b)
 
-fn resolve_kms_handle(ptr voidptr) ?&drm.KmsDisplay {
+// page-readable probe for foreign native-display pointers: the kernel checks
+// address validity during the pipe write and returns EFAULT instead of
+// faulting, so dereferencing KmsNativeHandle magic stays crash-free
+fn native_ptr_readable(ptr voidptr) bool {
 	if ptr == unsafe { nil } {
+		return false
+	}
+	mut fds := [2]i32{}
+	if C.pipe(&fds[0]) != 0 {
+		return false
+	}
+	defer {
+		C.close(fds[0])
+		C.close(fds[1])
+	}
+	return C.write(fds[1], ptr, 1) == 1
+}
+
+fn resolve_kms_handle(ptr voidptr) ?&drm.KmsDisplay {
+	if ptr == unsafe { nil } || !native_ptr_readable(ptr) {
 		return none
 	}
 	h := unsafe { &drm.KmsNativeHandle(ptr) }
@@ -73,26 +91,32 @@ fn resolve_kms_handle(ptr voidptr) ?&drm.KmsDisplay {
 
 @[export: 'eglGetDisplay']
 pub fn mv_egl_get_display(display_id voidptr) voidptr {
-	if display_id == unsafe { nil } {
-		d := get_default_display()
-		if !g_display.initialized {
-			g_display.kms = unsafe { nil }
-		}
-		return d
-	}
-	kms := resolve_kms_handle(display_id) or {
-		set_egl_error(egl_bad_display)
-		return unsafe { nil }
-	}
 	d := get_default_display()
 	if !g_display.initialized {
-		g_display.kms = kms
+		// a caller may hand us a KmsNativeHandle produced by drm.open_kms_display
+		// (mvcon); gbm/X display pointers fail the magic check harmlessly and
+		// fall back to the default render node (mesa-v is single-GPU)
+		if kms := resolve_kms_handle(display_id) {
+			g_display.kms = kms
+		}
 	}
 	return d
 }
 
 @[export: 'eglGetPlatformDisplay']
 pub fn mv_egl_get_platform_display(platform u32, native_display voidptr, attrib_list &i64) voidptr {
+	_ = attrib_list
+	if platform != 0 && platform != egl_platform_surfaceless_mesa && platform != egl_platform_gbm_mesa {
+		set_egl_error(egl_bad_parameter)
+		return unsafe { nil }
+	}
+	return mv_egl_get_display(native_display)
+}
+
+// glamor resolves the display through eglGetPlatformDisplayEXT; gbm devices
+// share the Device identity (the gbm device is created from the same DRM fd).
+@[export: 'eglGetPlatformDisplayEXT']
+pub fn mv_egl_get_platform_display_ext(platform u32, native_display voidptr, attrib_list &i32) voidptr {
 	_ = attrib_list
 	if platform != 0 && platform != egl_platform_surfaceless_mesa && platform != egl_platform_gbm_mesa {
 		set_egl_error(egl_bad_parameter)
@@ -211,15 +235,23 @@ fn display_ready(dpy voidptr) bool {
 	return true
 }
 
+const egl_extensions_client = c'EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm'
+const egl_extensions_display = c'EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import'
+
 @[export: 'eglQueryString']
 pub fn mv_egl_query_string(dpy voidptr, name i32) &char {
+	// EGL 1.5: querying EGL_EXTENSIONS with EGL_NO_DISPLAY returns the client
+	// extension list (what glamor probes before creating a display)
+	if dpy == unsafe { nil } && name == egl_extensions {
+		return egl_extensions_client
+	}
 	if !display_ready(dpy) {
 		return unsafe { &char(nil) }
 	}
 	return match name {
 		egl_vendor { c'mesa-v' }
 		egl_version { c'1.4 mesa-v' }
-		egl_extensions { c'' }
+		egl_extensions { egl_extensions_display }
 		egl_client_apis { c'OpenGL' }
 		else {
 			set_egl_error(egl_bad_parameter)
@@ -332,7 +364,7 @@ pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr,
 	if !display_ready(dpy) {
 		return unsafe { nil }
 	}
-	if config != voidptr(g_config) {
+	if config != unsafe { nil } && config != voidptr(g_config) {
 		set_egl_error(egl_bad_match)
 		return unsafe { nil }
 	}
@@ -555,6 +587,14 @@ pub fn mv_egl_make_current(dpy voidptr, draw voidptr, read voidptr, ctx voidptr)
 		g_read_surface = &Surface(unsafe { nil })
 		return egl_true
 	}
+	if draw == unsafe { nil } && read == unsafe { nil } {
+		// EGL_KHR_surfaceless_context: bind the context without surfaces
+		g_current_display = g_display
+		g_current_context = &Context(ctx)
+		g_draw_surface = &Surface(unsafe { nil })
+		g_read_surface = &Surface(unsafe { nil })
+		return egl_true
+	}
 	if draw == unsafe { nil } || read == unsafe { nil } {
 		set_egl_error(egl_bad_surface)
 		return egl_false
@@ -658,10 +698,49 @@ pub fn mv_egl_get_error() u32 {
 	return err
 }
 
+
+
+const egl_context_client_type = i32(0x3097)
+
+// libepoxy identifies the client API through eglQueryContext(
+// EGL_CONTEXT_CLIENT_TYPE); without it epoxy aborts on GL 2.0+ dispatch.
+@[export: 'eglQueryContext']
+pub fn mv_egl_query_context(dpy voidptr, ctx voidptr, attribute i32, value &i32) u32 {
+	if !display_ready(dpy) || ctx == unsafe { nil } || value == unsafe { nil } {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	match attribute {
+		egl_context_client_type {
+			unsafe { value[0] = i32(egl_opengl_api) }
+			return egl_true
+		}
+		i32(egl_context_client_version) {
+			unsafe { value[0] = 1 }
+			return egl_true
+		}
+		egl_config_id {
+			unsafe { value[0] = 1 }
+			return egl_true
+		}
+		else {
+			set_egl_error(egl_bad_attribute)
+			return egl_false
+		}
+	}
+}
+
 @[export: 'eglGetProcAddress']
 pub fn mv_egl_get_proc_address(name &char) voidptr {
 	if name == unsafe { nil } {
 		return unsafe { nil }
 	}
-	return C.dlsym(unsafe { nil }, name)
+	ptr := C.dlsym(unsafe { nil }, name)
+	if ptr != unsafe { nil } {
+		return ptr
+	}
+	// unknown entry point: return a harmless stub instead of NULL so callers
+	// such as libepoxy do not abort; the stub ignores its arguments and
+	// returns 0 (EGL_FALSE / EGL_NO_* / NULL handle)
+	return C.dlsym(unsafe { nil }, c'mv_egl_generic_stub')
 }

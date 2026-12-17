@@ -25,9 +25,14 @@ DURATION ?= 10
 
 all: probe gltest triangle textest display con
 
-lib: $(LIBDIR)/libmesa_v.so.0 gbm
+lib: $(LIBDIR)/libmesa_v.so.0 gbm $(LIBDIR)/libEGL_mesa-v.so.0
 
 gbm: $(LIBDIR)/libgbm.so.1
+
+$(LIBDIR)/libEGL_mesa-v.so.0: gl/egl_icd.c $(LIBDIR)/libmesa_v.so.0
+	@mkdir -p $(LIBDIR)
+	$(CC) -shared -fPIC -O2 -I$(CURDIR)/third_party/EGL-Registry/api -I$(CURDIR)/gl/include -I$(CURDIR)/third_party/EGL-Registry/api -I$(CURDIR)/third_party/OpenGL-Registry/api gl/egl_icd.c -o $@ -ldl \
+		-Wl,-soname,libEGL_mesa-v.so.0
 
 $(LIBDIR)/libgbm.so.1: $(GBM_SRC) gbm/exports.map
 	@mkdir -p $(LIBDIR)
@@ -153,6 +158,9 @@ install: all gbm
 	install -m 644 third_party/EGL-Registry/api/KHR/khrplatform.h $(KHRDIR)/
 	install -d $(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)
 	install -m 644 gbm/gbm.h $(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)/gbm.h
+	install -d $(DESTDIR)$(PREFIX)/share/glvnd/egl_vendor.d
+	install -m 644 gl/50_mesa-v.json $(DESTDIR)$(PREFIX)/share/glvnd/egl_vendor.d/
+	install -m 755 $(LIBDIR)/libEGL_mesa-v.so.0 $(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/
 
 gl.pc: $(BUILD)/gl.pc
 
@@ -195,4 +203,6 @@ uninstall:
 		$(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/pkgconfig/gbm.pc \
 		$(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)/gbm.h \
 		$(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/libgbm.so.1 \
-		$(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/libgbm.so
+		$(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/libgbm.so \
+		$(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/libEGL_mesa-v.so.0 \
+		$(DESTDIR)$(PREFIX)/share/glvnd/egl_vendor.d/50_mesa-v.json

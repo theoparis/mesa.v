@@ -104,7 +104,7 @@ pub fn mv_gl_get_string(name u32) &char {
 	return match name {
 		gl_vendor { c'mesa-v' }
 		gl_renderer { c'mesa-v Intel Iris (Gen9)' }
-		gl_version { c'1.0 mesa-v' }
+		gl_version { c'2.1 mesa-v 0.0.1' }
 		gl_extensions { c'' }
 		else {
 			set_gl_error(gl_invalid_enum)
