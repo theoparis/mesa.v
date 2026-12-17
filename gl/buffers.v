@@ -11,6 +11,7 @@ const gl_pixel_unpack_buffer = u32(0x88ec)
 const gl_triangle_strip = u32(0x0005)
 const gl_triangle_fan = u32(0x0006)
 const gl_lines = u32(0x0001)
+const gl_line_loop = u32(0x0002)
 const gl_line_strip = u32(0x0003)
 const gl_points = u32(0x0000)
 
@@ -516,10 +517,12 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 	mut pos := [f32(0), 0, 0, 1]!
 	mut col := [f32(1), 1, 1, 1]!
 	mut uv := [f32(0), 0]!
+	mut uv2 := [f32(0), 0]!
 	// Attribute 0 is position (glamor binds GLAMOR_VERTEX_POS = 0,
-	// GLAMOR_VERTEX_SOURCE = 1).
+	// GLAMOR_VERTEX_SOURCE = 1, GLAMOR_VERTEX_MASK = 2).
 	mut pos_slot := 0
 	mut src_slot := 1
+	mut mask_slot := 2
 	if prog := ctx.programs[ctx.current_program] {
 		if p := prog.attrib_locs['primitive'] {
 			pos_slot = int(p)
@@ -535,6 +538,9 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 		} else if s := prog.attrib_locs['source'] {
 			src_slot = int(s)
 		}
+		if m := prog.attrib_locs['v_texcoord1'] {
+			mask_slot = int(m)
+		}
 	}
 	if pos_slot >= 0 && pos_slot < 16 && vao.attribs[pos_slot].enabled {
 		pos = read_attrib_f32(ctx, vao.attribs[pos_slot], idx)
@@ -547,6 +553,10 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 	} else if vao.attribs[1].enabled {
 		a1 := read_attrib_f32(ctx, vao.attribs[1], idx)
 		uv = [a1[0], a1[1]]!
+	}
+	if mask_slot >= 0 && mask_slot < 16 && vao.attribs[mask_slot].enabled {
+		a2 := read_attrib_f32(ctx, vao.attribs[mask_slot], idx)
+		uv2 = [a2[0], a2[1]]!
 	}
 	raw_x := pos[0]
 	raw_y := pos[1]
@@ -589,17 +599,106 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 		}
 	}
 	return GlVertex{
-		x: pos[0]
-		y: pos[1]
-		z: pos[2]
-		w: pos[3]
-		r: col[0]
-		g: col[1]
-		b: col[2]
-		a: col[3]
-		u: uv[0]
-		v: uv[1]
+		x:  pos[0]
+		y:  pos[1]
+		z:  pos[2]
+		w:  pos[3]
+		r:  col[0]
+		g:  col[1]
+		b:  col[2]
+		a:  col[3]
+		u:  uv[0]
+		v:  uv[1]
+		u2: uv2[0]
+		v2: uv2[1]
 	}
+}
+
+fn emit_line_segment_quad(mut out []GlVertex, a GlVertex, b GlVertex, half_px_x f32, half_px_y f32) {
+	dx := b.x - a.x
+	dy := b.y - a.y
+	// Compute perpendicular normal in NDC scaled to ~1 pixel width.
+	mut nx := -dy
+	mut ny := dx
+	len2 := nx * nx + ny * ny
+	if len2 < 1e-12 {
+		nx = half_px_x
+		ny = 0
+	} else {
+		// Scale to 0.5-pixel half-width along each axis.
+		adx := if dx < 0 { -dx } else { dx }
+		ady := if dy < 0 { -dy } else { dy }
+		if adx >= ady {
+			// Mostly horizontal line: expand vertically.
+			nx = 0
+			ny = half_px_y
+		} else {
+			// Mostly vertical line: expand horizontally.
+			nx = half_px_x
+			ny = 0
+		}
+	}
+	v0 := GlVertex{ ...a, x: a.x - nx, y: a.y - ny }
+	v1 := GlVertex{ ...a, x: a.x + nx, y: a.y + ny }
+	v2 := GlVertex{ ...b, x: b.x + nx, y: b.y + ny }
+	v3 := GlVertex{ ...b, x: b.x - nx, y: b.y - ny }
+	out << v0
+	out << v1
+	out << v2
+	out << v0
+	out << v2
+	out << v3
+}
+
+fn expand_lines_or_points(ctx &Context, mode u32, raw []GlVertex) []GlVertex {
+	vw := if ctx.viewport[2] > 0 { f32(ctx.viewport[2]) } else { f32(1) }
+	vh := if ctx.viewport[3] > 0 { f32(ctx.viewport[3]) } else { f32(1) }
+	half_x := f32(1.0) / vw
+	half_y := f32(1.0) / vh
+	mut out := []GlVertex{}
+	match mode {
+		gl_lines {
+			segs := raw.len / 2
+			out = []GlVertex{cap: segs * 6}
+			for i in 0 .. segs {
+				emit_line_segment_quad(mut out, raw[i * 2], raw[i * 2 + 1], half_x, half_y)
+			}
+		}
+		gl_line_strip {
+			if raw.len >= 2 {
+				out = []GlVertex{cap: (raw.len - 1) * 6}
+				for i in 0 .. raw.len - 1 {
+					emit_line_segment_quad(mut out, raw[i], raw[i + 1], half_x, half_y)
+				}
+			}
+		}
+		gl_line_loop {
+			if raw.len >= 2 {
+				out = []GlVertex{cap: raw.len * 6}
+				for i in 0 .. raw.len - 1 {
+					emit_line_segment_quad(mut out, raw[i], raw[i + 1], half_x, half_y)
+				}
+				emit_line_segment_quad(mut out, raw[raw.len - 1], raw[0], half_x, half_y)
+			}
+		}
+		gl_points {
+			out = []GlVertex{cap: raw.len * 6}
+			for p in raw {
+				v0 := GlVertex{ ...p, x: p.x - half_x, y: p.y - half_y }
+				v1 := GlVertex{ ...p, x: p.x + half_x, y: p.y - half_y }
+				v2 := GlVertex{ ...p, x: p.x + half_x, y: p.y + half_y }
+				v3 := GlVertex{ ...p, x: p.x - half_x, y: p.y + half_y }
+				out << v0
+				out << v1
+				out << v2
+				out << v0
+				out << v2
+				out << v3
+			}
+		}
+		else {}
+	}
+	return out
 }
 
 @[export: 'glDrawElements']
@@ -639,7 +738,11 @@ pub fn mv_gl_draw_elements(mode u32, count i32, typ u32, indices voidptr) {
 			raw << read_va_vertex(ctx, vidx)
 		}
 	}
-	tris := expand_topology_to_triangles(mode, raw)
+	tris := if mode == gl_lines || mode == gl_line_strip || mode == gl_line_loop || mode == gl_points {
+		expand_lines_or_points(ctx, mode, raw)
+	} else {
+		expand_topology_to_triangles(mode, raw)
+	}
 	if tris.len >= 3 {
 		submit_primitives(mut ctx, gl_triangles, tris)
 	}

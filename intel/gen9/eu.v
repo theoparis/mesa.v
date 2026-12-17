@@ -224,3 +224,38 @@ pub fn build_ps_tex_kernel() []u32 {
 	eu_append(mut k, eu_send_eot(eu_sfid_render_cache, 10, eu_rt_write_desc(4, 0)))
 	return k
 }
+
+// Dual-textured (source * mask) SIMD8 pixel shader for XRender composite.
+// PS payload: g0/g1 header, g2/g3 barycentrics, attr-0 (RGBA) at g4/g5,
+// attr-1 (src_u, src_v, mask_u, mask_v) at g6/g7.
+// Samples BTI 1 with sampler 0 (source) and BTI 2 with sampler 1 (mask),
+// outputting v_color * source * mask.a (premultiplied composite).
+pub fn build_ps_src_mask_kernel() []u32 {
+	mut k := []u32{}
+	// Interpolate source UV (attr-1 .xy) into g8/g9.
+	eu_append(mut k, eu_pln(eu_exec_simd8, 8, 6, 0, 2)) // src_u <- g6.0
+	eu_append(mut k, eu_pln(eu_exec_simd8, 9, 6, 16, 2)) // src_v <- g6.4
+	// Sample source (BTI 1, sampler 0) -> g14..g17.
+	eu_append(mut k, eu_send_grf(eu_sfid_sampler, 14, 8, eu_sampler_sample_desc(1, 0, 2, 4)))
+	// Interpolate mask UV (attr-1 .zw) into g18/g19.
+	eu_append(mut k, eu_pln(eu_exec_simd8, 18, 7, 0, 2)) // mask_u <- g7.0
+	eu_append(mut k, eu_pln(eu_exec_simd8, 19, 7, 16, 2)) // mask_v <- g7.4
+	// Sample mask (BTI 2, sampler 1) -> g20..g23 (mask.a in g23).
+	eu_append(mut k, eu_send_grf(eu_sfid_sampler, 20, 18, eu_sampler_sample_desc(2, 1, 2, 4)))
+	// Interpolate vertex RGBA into g10..g13.
+	eu_append(mut k, eu_pln(eu_exec_simd8, 10, 4, 0, 2))
+	eu_append(mut k, eu_pln(eu_exec_simd8, 11, 4, 16, 2))
+	eu_append(mut k, eu_pln(eu_exec_simd8, 12, 5, 0, 2))
+	eu_append(mut k, eu_pln(eu_exec_simd8, 13, 5, 16, 2))
+	// Modulate: v_color * source * mask.a.
+	eu_append(mut k, eu_mul_grf(10, 10, 14))
+	eu_append(mut k, eu_mul_grf(11, 11, 15))
+	eu_append(mut k, eu_mul_grf(12, 12, 16))
+	eu_append(mut k, eu_mul_grf(13, 13, 17))
+	eu_append(mut k, eu_mul_grf(10, 10, 23))
+	eu_append(mut k, eu_mul_grf(11, 11, 23))
+	eu_append(mut k, eu_mul_grf(12, 12, 23))
+	eu_append(mut k, eu_mul_grf(13, 13, 23))
+	eu_append(mut k, eu_send_eot(eu_sfid_render_cache, 10, eu_rt_write_desc(4, 0)))
+	return k
+}

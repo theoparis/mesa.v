@@ -30,16 +30,18 @@ pub const blend_inv_dst_color = u32(0x15)
 
 pub struct Vertex {
 pub mut:
-	x f32
-	y f32
-	z f32
-	w f32
-	r f32
-	g f32
-	b f32
-	a f32
-	u f32
-	v f32
+	x  f32
+	y  f32
+	z  f32
+	w  f32
+	r  f32
+	g  f32
+	b  f32
+	a  f32
+	u  f32
+	v  f32
+	u2 f32
+	v2 f32
 }
 
 pub struct DrawState {
@@ -52,6 +54,8 @@ pub mut:
 	blend_enabled   bool
 	blend_src       u32 = blend_one
 	blend_dst       u32 = blend_zero
+	blend_src_alpha u32 = blend_one
+	blend_dst_alpha u32 = blend_zero
 	textured        bool
 	tex_bo          &drm.Buffer = unsafe { nil }
 	tex_width       u32
@@ -61,6 +65,15 @@ pub mut:
 	tex_scs         u32 = scs_rgba
 	tex_linear      bool
 	tex_clamp       bool = true
+	masked          bool
+	mask_bo         &drm.Buffer = unsafe { nil }
+	mask_width      u32
+	mask_height     u32
+	mask_pitch      u32
+	mask_format     u32 = surface_format_r8
+	mask_scs        u32 = scs_rrrr
+	mask_linear     bool
+	mask_clamp      bool = true
 }
 
 // 3D command sub-opcodes (Gen9, from Mesa gen9.xml).
@@ -215,7 +228,7 @@ fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_m
 	// BLEND_STATE at offset 0 (3 dwords): header + one entry.
 	d[0] = 0
 	if state.blend_enabled {
-		d[1] = (u32(1) << 31) | ((state.blend_src & 0x1f) << 26) | ((state.blend_dst & 0x1f) << 21) | ((state.blend_src & 0x1f) << 13) | ((state.blend_dst & 0x1f) << 8)
+		d[1] = (u32(1) << 31) | ((state.blend_src & 0x1f) << 26) | ((state.blend_dst & 0x1f) << 21) | ((state.blend_src_alpha & 0x1f) << 13) | ((state.blend_dst_alpha & 0x1f) << 8)
 	} else {
 		d[1] = 0
 	}
@@ -253,13 +266,20 @@ fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_m
 	_ = width
 	d[64] = (sc_min_y << 16) | sc_min_x
 	d[65] = (sc_max_y << 16) | sc_max_x
-	// SAMPLER_STATE at offset 288 (4 dwords, 32-byte aligned).
+	// SAMPLER_STATE 0 at offset 288 (4 dwords, 32-byte aligned).
 	filt := if state.tex_linear { u32(1) } else { u32(0) } // 0=NEAREST, 1=LINEAR
 	addr := if state.tex_clamp { u32(2) } else { u32(0) } // 2=CLAMP, 0=WRAP
 	d[72] = (filt << 17) | (filt << 14)
 	d[73] = 0
 	d[74] = 0
 	d[75] = (addr << 6) | (addr << 3) | addr
+	// SAMPLER_STATE 1 at offset 304 (4 dwords) for optional mask texture.
+	mfilt := if state.mask_linear { u32(1) } else { u32(0) }
+	maddr := if state.mask_clamp { u32(2) } else { u32(0) }
+	d[76] = (mfilt << 17) | (mfilt << 14)
+	d[77] = 0
+	d[78] = 0
+	d[79] = (maddr << 6) | (maddr << 3) | maddr
 	return d
 }
 
@@ -318,12 +338,14 @@ fn emit_disabled_stages(mut b Batch) {
 	}
 }
 
-fn emit_ps(mut b Batch, kernel_off u32, textured bool) {
+fn emit_ps(mut b Batch, kernel_off u32, textured bool, masked bool) {
 	b.emit(h(so_ps, 12))
 	b.emit(kernel_off)
 	b.emit(0)
-	// Binding table entry count (1 or 2), sampler count (0 or 1).
-	if textured {
+	// Binding table entry count (1, 2, or 3), sampler count (0, 1, or 1->1..4).
+	if textured && masked {
+		b.emit((u32(1) << 27) | (u32(3) << 18))
+	} else if textured {
 		b.emit((u32(1) << 27) | (u32(2) << 18))
 	} else {
 		b.emit(u32(1) << 18)
@@ -353,6 +375,7 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 		return error('gen9: triangle draw needs at least 3 vertices')
 	}
 	textured := state.textured && state.tex_bo != unsafe { nil } && state.tex_width > 0 && state.tex_height > 0
+	masked := textured && state.masked && state.mask_bo != unsafe { nil } && state.mask_width > 0 && state.mask_height > 0
 
 	mut sc_min_x := u32(0)
 	mut sc_min_y := u32(0)
@@ -369,20 +392,26 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 		sc_max_y = sy1
 	}
 
-	// Cached static shader instruction BO: VS at offset 0, PS attr and PS tex at
+	// Cached static shader instruction BO: VS at offset 0, PS attr / tex / src*mask at
 	// 64-byte aligned offsets. Allocated and uploaded once per bufmgr.
 	cache := get_shader_cache(mgr)!
 	instr_buf := cache.instr_buf
-	ps_off := if textured { cache.ps_tex_off } else { cache.ps_attr_off }
+	ps_off := if masked {
+		cache.ps_src_mask_off
+	} else if textured {
+		cache.ps_tex_off
+	} else {
+		cache.ps_attr_off
+	}
 
-	// Surface state: SS0 (render target) at offset 0, SS1 (texture) at offset 64,
-	// binding table at offset 128.
+	// Surface state: SS0 (RT) at 0, SS1 (source tex) at 64, SS2 (mask tex) at 128,
+	// binding table at 192 (32-byte aligned).
 	surf_buf := mgr.alloc('mesa-v surface state', 4096, 4096)!
 	defer {
 		surf_buf.unref()
 	}
 	ss_rt := make_surface_state(target, state.rt_format, width, height, pitch, scs_rgba)
-	mut surf_words := []u32{len: 34}
+	mut surf_words := []u32{len: 52}
 	for i in 0 .. 16 {
 		surf_words[i] = ss_rt[i]
 	}
@@ -392,14 +421,24 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 			surf_words[16 + i] = ss_tex[i]
 		}
 	}
-	surf_words[32] = 0 // binding table entry 0 -> SS0 (offset 0)
-	surf_words[33] = 64 // binding table entry 1 -> SS1 (offset 64)
+	if masked {
+		ss_mask := make_surface_state(state.mask_bo, state.mask_format, state.mask_width, state.mask_height, state.mask_pitch, state.mask_scs)
+		for i in 0 .. 16 {
+			surf_words[32 + i] = ss_mask[i]
+		}
+	}
+	surf_words[48] = 0 // binding table entry 0 -> SS0 (offset 0)
+	surf_words[49] = 64 // binding table entry 1 -> SS1 (offset 64)
+	surf_words[50] = 128 // binding table entry 2 -> SS2 (offset 128)
 	surf_buf.write(surf_words.data, u64(surf_words.len * 4))!
 	// Emit surface relocations before the batch references surf_buf (libdrm
 	// forbids adding a reloc to an object already used as a relocation target).
 	surf_buf.emit_reloc(32, target, 0, drm.domain_render, drm.domain_render)!
 	if textured {
 		surf_buf.emit_reloc(96, state.tex_bo, 0, drm.domain_sampler, 0)!
+	}
+	if masked {
+		surf_buf.emit_reloc(160, state.mask_bo, 0, drm.domain_sampler, 0)!
 	}
 
 	// Dynamic state: blend, colour calc, CC viewport, SF clip viewport, scissor, sampler.
@@ -433,8 +472,8 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 			dst[base + 7] = v.a
 			dst[base + 8] = v.u
 			dst[base + 9] = v.v
-			dst[base + 10] = 0.0
-			dst[base + 11] = 1.0
+			dst[base + 10] = v.u2
+			dst[base + 11] = v.v2
 		}
 	}
 	vbo.unmap()!
@@ -525,12 +564,12 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	b.emit(0)
 
 	// Pixel stage.
-	emit_ps(mut b, ps_off, textured)
+	emit_ps(mut b, ps_off, textured, masked)
 	b.emit(h(so_ps_extra, 2))
 	b.emit((u32(1) << 31) | (u32(1) << 8)) // pixel shader valid + attribute enable
 	b.emit(h(so_ps_blend, 2))
 	if state.blend_enabled {
-		b.emit((u32(1) << 30) | (u32(1) << 29) | ((state.blend_src & 0x1f) << 24) | ((state.blend_dst & 0x1f) << 19) | ((state.blend_src & 0x1f) << 14) | ((state.blend_dst & 0x1f) << 9))
+		b.emit((u32(1) << 30) | (u32(1) << 29) | ((state.blend_src & 0x1f) << 24) | ((state.blend_dst & 0x1f) << 19) | ((state.blend_src_alpha & 0x1f) << 14) | ((state.blend_dst_alpha & 0x1f) << 9))
 	} else {
 		b.emit(u32(1) << 30) // has writeable RT
 	}
@@ -554,7 +593,7 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 
 	// Binding table and sampler state pointers.
 	b.emit(h(so_binding_table_pointers_ps, 2))
-	b.emit(128)
+	b.emit(192)
 	b.emit(h(so_sampler_state_pointers_ps, 2))
 	b.emit(if textured { u32(288) } else { u32(0) })
 
@@ -575,11 +614,12 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 
 struct ShaderCache {
 mut:
-	mgr_ptr     voidptr
-	instr_buf   drm.Buffer
-	ps_attr_off u32
-	ps_tex_off  u32
-	valid       bool
+	mgr_ptr         voidptr
+	instr_buf       drm.Buffer
+	ps_attr_off     u32
+	ps_tex_off      u32
+	ps_src_mask_off u32
+	valid           bool
 }
 
 __global g_shader_cache = ShaderCache{}
@@ -603,7 +643,8 @@ fn get_shader_cache(mgr &drm.Bufmgr) !&ShaderCache {
 	vs := build_vs_kernel()
 	ps_attr := build_ps_attr_kernel()
 	ps_tex := build_ps_tex_kernel()
-	mut code := []u32{cap: 256}
+	ps_src_mask := build_ps_src_mask_kernel()
+	mut code := []u32{cap: 384}
 	for word in vs {
 		code << word
 	}
@@ -621,16 +662,24 @@ fn get_shader_cache(mgr &drm.Bufmgr) !&ShaderCache {
 	for word in ps_tex {
 		code << word
 	}
+	for code.len * 4 % 64 != 0 {
+		code << 0
+	}
+	ps_src_mask_off := u32(code.len * 4)
+	for word in ps_src_mask {
+		code << word
+	}
 	instr_buf.write(code.data, u64(code.len * 4)) or {
 		instr_buf.unref()
 		return err
 	}
 	g_shader_cache = ShaderCache{
-		mgr_ptr:     mgr.ptr
-		instr_buf:   instr_buf
-		ps_attr_off: ps_attr_off
-		ps_tex_off:  ps_tex_off
-		valid:       true
+		mgr_ptr:         mgr.ptr
+		instr_buf:       instr_buf
+		ps_attr_off:     ps_attr_off
+		ps_tex_off:      ps_tex_off
+		ps_src_mask_off: ps_src_mask_off
+		valid:           true
 	}
 	return &g_shader_cache
 }

@@ -151,6 +151,7 @@ pub fn mv_gl_create_program() u32 {
 		fill_offset_loc:   -1
 		fill_size_inv_loc: -1
 		sampler_loc:       -1
+		mask_sampler_loc:  -1
 		atlas_dim_inv:     1.0
 	}
 	return id
@@ -239,6 +240,7 @@ pub fn mv_gl_link_program(program u32) {
 	if fs_src.contains('sampler2D') {
 		prog.uses_texture = true
 	}
+	prog.uses_mask = fs_src.contains('mask_sampler') && fs_src.contains('source_sampler')
 	mut vs_src := prog.vs_src
 	if vs := ctx.shaders[prog.vs_id] {
 		if vs.source.len > 0 {
@@ -351,8 +353,14 @@ pub fn mv_gl_get_uniform_location(program u32, name &char) i32 {
 	if n == 'fill_size_inv' {
 		prog.fill_size_inv_loc = loc
 	}
-	if n == 'sampler' || n == 'source_sampler' || n == 'atlas' || n == 'mask_sampler' {
+	if n == 'sampler' || n == 'source_sampler' || n == 'atlas' {
 		prog.sampler_loc = loc
+	}
+	if n == 'mask_sampler' {
+		prog.mask_sampler_loc = loc
+		if prog.sampler_loc < 0 {
+			prog.sampler_loc = loc
+		}
 	}
 	return loc
 }

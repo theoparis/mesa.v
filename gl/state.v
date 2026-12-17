@@ -60,16 +60,18 @@ mut:
 
 struct GlVertex {
 pub mut:
-	x f32
-	y f32
-	z f32
-	w f32
-	r f32
-	g f32
-	b f32
-	a f32
-	u f32
-	v f32
+	x  f32
+	y  f32
+	z  f32
+	w  f32
+	r  f32
+	g  f32
+	b  f32
+	a  f32
+	u  f32
+	v  f32
+	u2 f32
+	v2 f32
 }
 
 fn identity_mat4() [16]f32 {
@@ -157,6 +159,8 @@ mut:
 	fill_offset_loc   i32 = -1
 	fill_size_inv_loc i32 = -1
 	sampler_loc       i32 = -1
+	mask_sampler_loc  i32 = -1
+	uses_mask         bool
 	atlas_dim_inv     f32 = 1.0
 }
 
@@ -170,6 +174,8 @@ mut:
 	blend_enabled        bool
 	blend_src            u32
 	blend_dst            u32
+	blend_src_alpha      u32
+	blend_dst_alpha      u32
 	texture_2d_enabled   bool
 	active_tex_unit      int
 	bound_textures_2d    [8]u32
@@ -237,6 +243,8 @@ fn new_gl_context() &Context {
 		color:            [f32(1), 1, 1, 1]!
 		blend_src:        gen9.blend_one
 		blend_dst:        gen9.blend_zero
+		blend_src_alpha:  gen9.blend_one
+		blend_dst_alpha:  gen9.blend_zero
 		next_texture_id:  1
 		textures:         map[u32]&Texture{}
 		next_fbo_id:      1

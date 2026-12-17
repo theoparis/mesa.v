@@ -197,6 +197,36 @@ pub fn mv_gl_blend_func(sfactor u32, dfactor u32) {
 	}
 	ctx.blend_src = src
 	ctx.blend_dst = dst
+	ctx.blend_src_alpha = src
+	ctx.blend_dst_alpha = dst
+}
+
+@[export: 'glBlendFuncSeparate']
+pub fn mv_gl_blend_func_separate(src_rgb u32, dst_rgb u32, src_alpha u32, dst_alpha u32) {
+	mut ctx := current_gl_context()
+	if ctx == unsafe { nil } {
+		return
+	}
+	sr := gl_blend_to_gen9(src_rgb) or {
+		set_gl_error(gl_invalid_enum)
+		return
+	}
+	dr := gl_blend_to_gen9(dst_rgb) or {
+		set_gl_error(gl_invalid_enum)
+		return
+	}
+	sa := gl_blend_to_gen9(src_alpha) or {
+		set_gl_error(gl_invalid_enum)
+		return
+	}
+	da := gl_blend_to_gen9(dst_alpha) or {
+		set_gl_error(gl_invalid_enum)
+		return
+	}
+	ctx.blend_src = sr
+	ctx.blend_dst = dr
+	ctx.blend_src_alpha = sa
+	ctx.blend_dst_alpha = da
 }
 
 @[export: 'glClearColor']
@@ -721,6 +751,26 @@ fn upload_tex_rows(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int,
 	}
 }
 
+fn upload_tex_rows_rgb_to_rgba(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, unpack_align int, unpack_row_len int, src voidptr) {
+	row_pixels := if unpack_row_len > 0 { u64(unpack_row_len) } else { u64(w) }
+	align := u64(if unpack_align > 0 { unpack_align } else { 4 })
+	src_stride := ((row_pixels * 3 + align - 1) / align) * align
+	unsafe {
+		d := &u8(dst)
+		s := &u8(src)
+		for row in 0 .. h {
+			drow := d + u64(yoff + row) * u64(dst_pitch) + u64(xoff) * 4
+			srow := s + u64(row) * src_stride
+			for col in 0 .. w {
+				drow[col * 4 + 0] = srow[col * 3 + 0]
+				drow[col * 4 + 1] = srow[col * 3 + 1]
+				drow[col * 4 + 2] = srow[col * 3 + 2]
+				drow[col * 4 + 3] = 255
+			}
+		}
+	}
+}
+
 fn resolve_unpack_ptr(ctx &Context, data voidptr) voidptr {
 	if ctx.bound_pixel_unpack != 0 {
 		if pbo := ctx.buffers[ctx.bound_pixel_unpack] {
@@ -874,6 +924,7 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 fn tex_format_info(format u32) ?(u32, u32, u32) {
 	return match format {
 		gl_rgba { u32(4), gen9.surface_format_rgba8, gen9.scs_rgba }
+		gl_rgb { u32(4), gen9.surface_format_rgba8, gen9.scs_rgba }
 		gl_bgra { u32(4), gen9.surface_format_bgra8, gen9.scs_rgba }
 		gl_alpha { u32(1), gen9.surface_format_r8, gen9.scs_alpha_from_r }
 		gl_luminance { u32(1), gen9.surface_format_r8, gen9.scs_luminance_from_r }
@@ -932,6 +983,8 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 		unsafe {
 			C.memset(mapped, 0, size)
 		}
+	} else if format == gl_rgb {
+		upload_tex_rows_rgb_to_rgba(mapped, pitch, 0, 0, int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
 	} else {
 		upload_tex_rows(mapped, pitch, 0, 0, int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
 	}
@@ -997,10 +1050,43 @@ pub fn mv_gl_tex_sub_image_2d(target u32, level i32, xoffset i32, yoffset i32, w
 		set_gl_error(gl_out_of_memory)
 		return
 	}
-	upload_tex_rows(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+	if format == gl_rgb {
+		upload_tex_rows_rgb_to_rgba(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+	} else {
+		upload_tex_rows(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+	}
 	t.bo.unmap() or {
 		set_gl_error(gl_out_of_memory)
 	}
+}
+
+@[export: 'glClearTexImage']
+pub fn mv_gl_clear_tex_image(texture u32, level i32, format u32, typ u32, data voidptr) {
+	_ = format
+	_ = typ
+	ctx := current_gl_context()
+	if ctx == unsafe { nil } || level != 0 {
+		return
+	}
+	t := ctx.textures[texture] or { return }
+	if !t.has_bo || t.width <= 0 || t.height <= 0 {
+		return
+	}
+	if data == unsafe { nil } && t.bpp == 4 && g_current_display != unsafe { nil } {
+		mut batch := gen9.new_batch(&g_current_display.mgr) or { return }
+		batch.ring = drm.exec_blt
+		batch.emit_xy_color_blt(&t.bo, 0, 0, 0, u32(t.width), u32(t.height), t.pitch, 0)
+		batch.finish()
+		batch.submit() or {}
+		batch.release()
+		return
+	}
+	t.bo.wait(gl_wait_timeout_ns) or {}
+	mapped := t.bo.map(true) or { return }
+	unsafe {
+		C.memset(mapped, 0, u64(t.pitch) * u64(t.height))
+	}
+	t.bo.unmap() or {}
 }
 
 @[export: 'glEnableClientState']
@@ -1165,16 +1251,18 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 			rv := raw[i]
 			x, y, z, w := transform_vec4(mvp, rv.x, rv.y, rv.z, rv.w)
 			verts << gen9.Vertex{
-				x: x
-				y: y
-				z: z
-				w: w
-				r: rv.r
-				g: rv.g
-				b: rv.b
-				a: rv.a
-				u: rv.u
-				v: rv.v
+				x:  x
+				y:  y
+				z:  z
+				w:  w
+				r:  rv.r
+				g:  rv.g
+				b:  rv.b
+				a:  rv.a
+				u:  rv.u
+				v:  rv.v
+				u2: rv.u2
+				v2: rv.v2
 			}
 		}
 	} else if mode == gl_quads {
@@ -1190,16 +1278,18 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 				rv := raw[base + k]
 				x, y, z, w := transform_vec4(mvp, rv.x, rv.y, rv.z, rv.w)
 				tv[k] = gen9.Vertex{
-					x: x
-					y: y
-					z: z
-					w: w
-					r: rv.r
-					g: rv.g
-					b: rv.b
-					a: rv.a
-					u: rv.u
-					v: rv.v
+					x:  x
+					y:  y
+					z:  z
+					w:  w
+					r:  rv.r
+					g:  rv.g
+					b:  rv.b
+					a:  rv.a
+					u:  rv.u
+					v:  rv.v
+					u2: rv.u2
+					v2: rv.v2
 				}
 			}
 			verts << tv[0]
@@ -1221,15 +1311,25 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 		blend_enabled:   ctx.blend_enabled
 		blend_src:       ctx.blend_src
 		blend_dst:       ctx.blend_dst
+		blend_src_alpha: ctx.blend_src_alpha
+		blend_dst_alpha: ctx.blend_dst_alpha
 	}
 	use_tex := ctx.texture_2d_enabled || (ctx.current_program != 0 && program_uses_texture(ctx))
 	mut tex_unit := 0
+	mut mask_unit := -1
 	if ctx.current_program != 0 {
 		if prog := ctx.programs[ctx.current_program] {
 			if prog.sampler_loc > 0 {
 				if su := prog.uniforms[prog.sampler_loc] {
 					if su.ivals[0] >= 0 && su.ivals[0] < 8 {
 						tex_unit = int(su.ivals[0])
+					}
+				}
+			}
+			if prog.uses_mask && prog.mask_sampler_loc > 0 {
+				if mu := prog.uniforms[prog.mask_sampler_loc] {
+					if mu.ivals[0] >= 0 && mu.ivals[0] < 8 {
+						mask_unit = int(mu.ivals[0])
 					}
 				}
 			}
@@ -1251,6 +1351,24 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 			}
 		}
 	}
+	if state.textured && mask_unit >= 0 {
+		mask_id := ctx.bound_textures_2d[mask_unit]
+		if mask_id != 0 {
+			if mt := ctx.textures[mask_id] {
+				if mt.has_bo && mt.width > 0 && mt.height > 0 {
+					state.masked = true
+					state.mask_bo = &mt.bo
+					state.mask_width = u32(mt.width)
+					state.mask_height = u32(mt.height)
+					state.mask_pitch = mt.pitch
+					state.mask_format = mt.hw_format
+					state.mask_scs = mt.hw_scs
+					state.mask_linear = mt.mag_linear || mt.min_linear
+					state.mask_clamp = mt.clamp_s
+				}
+			}
+		}
+	}
 	gen9.draw_triangles_state(&g_current_display.mgr, rt.bo, u32(rt.width), u32(rt.height), rt.pitch, state, verts) or {
 		set_gl_error(gl_out_of_memory)
 	}
@@ -1262,10 +1380,8 @@ pub fn mv_gl_draw_arrays(mode u32, first i32, count i32) {
 	if ctx == unsafe { nil } {
 		return
 	}
-	if mode != gl_triangles && mode != gl_quads && mode != gl_triangle_strip && mode != gl_triangle_fan {
-		if mode == gl_lines || mode == gl_line_strip || mode == gl_points {
-			return
-		}
+	is_line_or_point := mode == gl_lines || mode == gl_line_strip || mode == gl_line_loop || mode == gl_points
+	if mode != gl_triangles && mode != gl_quads && mode != gl_triangle_strip && mode != gl_triangle_fan && !is_line_or_point {
 		set_gl_error(gl_invalid_enum)
 		return
 	}
@@ -1291,6 +1407,11 @@ pub fn mv_gl_draw_arrays(mode u32, first i32, count i32) {
 	}
 	if mode == gl_triangles || mode == gl_quads {
 		submit_primitives(mut ctx, mode, raw)
+	} else if is_line_or_point {
+		tris := expand_lines_or_points(ctx, mode, raw)
+		if tris.len >= 3 {
+			submit_primitives(mut ctx, gl_triangles, tris)
+		}
 	} else {
 		tris := expand_topology_to_triangles(mode, raw)
 		if tris.len >= 3 {
