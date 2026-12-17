@@ -202,6 +202,8 @@ fn run() ! {
 	deadline_ms := if cfg.duration_s > 0 { start_ms + i64(cfg.duration_s * 1000.0) } else { i64(0) }
 	mut pty_buf := []u8{len: 16384}
 	mut sig_buf := []u8{len: 64}
+	mut in_fds := []i32{cap: 8}
+	mut pfds := []C.pollfd{cap: 16}
 	mut running := true
 	mut child_done := false
 	mut child_drain_deadline := i64(0)
@@ -222,8 +224,8 @@ fn run() ! {
 			}
 		}
 
-		in_fds := input.poll_fds()
-		mut pfds := []C.pollfd{cap: 2 + in_fds.len}
+		input.fill_poll_fds(mut in_fds)
+		pfds.clear()
 		pfds << C.pollfd{ fd: sig_r, events: poll_in }
 		if pty.master_fd >= 0 {
 			pfds << C.pollfd{ fd: pty.master_fd, events: poll_in }

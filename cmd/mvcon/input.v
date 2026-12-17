@@ -25,12 +25,14 @@ struct EvdevInputEvent {
 }
 
 fn C.isatty(fd i32) i32
+fn C.ttyname(fd i32) &char
 fn C.tcgetattr(fd i32, termios_p &C.termios) i32
 fn C.tcsetattr(fd i32, optional_actions i32, termios_p &C.termios) i32
 fn C.cfmakeraw(termios_p &C.termios)
 
 const ev_key = u16(0x01)
 const eviocgbit_key = u64(0x80204521) // _IOC(_IOC_READ, 'E', 0x21, 32)
+const eviocgrab = u64(0x40044590) // _IOW('E', 0x90, int)
 const vt_activate = u64(0x5606)
 
 pub enum InputActionKind {
@@ -77,6 +79,33 @@ fn is_evdev_keyboard(fd i32) bool {
 	return has_esc && has_a
 }
 
+fn is_local_vt_name(name string) bool {
+	if !name.starts_with('/dev/tty') {
+		return false
+	}
+	suffix := name[8..]
+	if suffix.len == 0 {
+		return false
+	}
+	for ch in suffix {
+		if ch < `0` || ch > `9` {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_local_vt(fd i32) bool {
+	if C.isatty(fd) == 0 {
+		return false
+	}
+	name_ptr := C.ttyname(fd)
+	if name_ptr == unsafe { nil } {
+		return false
+	}
+	return is_local_vt_name(unsafe { cstring_to_vstring(name_ptr) })
+}
+
 pub fn new_input_manager(tty_path string, force_evdev bool, headless bool) &InputManager {
 	mut im := &InputManager{}
 	if headless {
@@ -86,7 +115,7 @@ pub fn new_input_manager(tty_path string, force_evdev bool, headless bool) &Inpu
 		mut fd := i32(-1)
 		if tty_path != '' {
 			fd = C.open(&char(tty_path.str), C.O_RDONLY | C.O_NONBLOCK | C.O_CLOEXEC, 0)
-		} else if C.isatty(0) != 0 {
+		} else if is_local_vt(0) {
 			fd = 0
 		}
 		if fd >= 0 && C.isatty(fd) != 0 {
@@ -108,7 +137,7 @@ pub fn new_input_manager(tty_path string, force_evdev bool, headless bool) &Inpu
 			}
 		}
 	}
-	// Evdev fallback (or forced): open readable keyboard devices under /dev/input/event*.
+	// Evdev fallback (or forced / non-VT stdin such as SSH): open readable keyboard devices under /dev/input/event*.
 	entries := os.ls('/dev/input') or { []string{} }
 	for name in entries {
 		if !name.starts_with('event') {
@@ -118,24 +147,33 @@ pub fn new_input_manager(tty_path string, force_evdev bool, headless bool) &Inpu
 		fd := C.open(&char(path.str), C.O_RDONLY | C.O_NONBLOCK | C.O_CLOEXEC, 0)
 		if fd >= 0 {
 			if is_evdev_keyboard(fd) {
+				C.ioctl(fd, eviocgrab, voidptr(uint(1)))
 				im.evdev_fds << fd
 			} else {
 				C.close(fd)
 			}
 		}
 	}
+	if im.tty_fd < 0 && im.evdev_fds.len == 0 {
+		eprintln('mvcon: warning: no keyboard input device available (no local VT on stdin and no readable /dev/input/event* keyboard)')
+	}
 	return im
 }
 
 pub fn (im &InputManager) poll_fds() []i32 {
 	mut fds := []i32{}
+	im.fill_poll_fds(mut fds)
+	return fds
+}
+
+pub fn (im &InputManager) fill_poll_fds(mut fds []i32) {
+	fds.clear()
 	if im.tty_fd >= 0 {
 		fds << im.tty_fd
 	}
 	for fd in im.evdev_fds {
 		fds << fd
 	}
-	return fds
 }
 
 pub fn (mut im InputManager) read_actions(fd i32, app_cursor bool) []InputAction {
@@ -148,21 +186,19 @@ pub fn (mut im InputManager) read_actions(fd i32, app_cursor bool) []InputAction
 			if n <= 0 {
 				break
 			}
-			chunk := buf[..int(n)].clone()
-			// Support Shift+PgUp (\x1b[5;2~) / Shift+PgDn (\x1b[6;2~) on tty.
-			s := chunk.bytestr()
-			if s == '\x1b[5;2~' {
+			is_seq := n == 6 && buf[0] == 0x1b && buf[1] == `[` && buf[3] == `;` && buf[4] == `2` && buf[5] == `~`
+			if is_seq && buf[2] == `5` {
 				out << InputAction{
 					kind: .scroll_up
 				}
-			} else if s == '\x1b[6;2~' {
+			} else if is_seq && buf[2] == `6` {
 				out << InputAction{
 					kind: .scroll_down
 				}
 			} else {
 				out << InputAction{
 					kind: .bytes
-					data: chunk
+					data: buf[..int(n)].clone()
 				}
 			}
 		}
@@ -358,6 +394,7 @@ pub fn (mut im InputManager) destroy() {
 	im.tty_fd = -1
 	for fd in im.evdev_fds {
 		if fd >= 0 {
+			C.ioctl(fd, eviocgrab, unsafe { nil })
 			C.close(fd)
 		}
 	}

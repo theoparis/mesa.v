@@ -97,3 +97,30 @@ fn test_osc_consumed_cleanly() {
 	t.feed('\x1b]0;my-title\x07ok\x1b]2;other\x1b\\!'.bytes())
 	assert row_text(t, 0) == 'ok!'
 }
+
+fn test_is_local_vt_name() {
+	assert is_local_vt_name('/dev/tty1')
+	assert is_local_vt_name('/dev/tty12')
+	assert !is_local_vt_name('/dev/pts/0')
+	assert !is_local_vt_name('/dev/ttyS0')
+	assert !is_local_vt_name('/dev/ttyUSB0')
+	assert !is_local_vt_name('/dev/tty')
+	assert !is_local_vt_name('')
+}
+
+fn test_evdev_key_translation() {
+	mut im := &InputManager{}
+	// Press 'a' (30) -> 'a'
+	a1 := im.handle_evdev_key(30, 1)
+	assert a1.kind == .bytes && a1.data == [u8(`a`)]
+	// Shift + 'a' -> 'A'
+	im.handle_evdev_key(42, 1)
+	a2 := im.handle_evdev_key(30, 1)
+	assert a2.kind == .bytes && a2.data == [u8(`A`)]
+	im.handle_evdev_key(42, 0)
+	// Ctrl + 'c' (46) -> 0x03
+	im.handle_evdev_key(29, 1)
+	a3 := im.handle_evdev_key(46, 1)
+	assert a3.kind == .bytes && a3.data == [u8(0x03)]
+	im.handle_evdev_key(29, 0)
+}

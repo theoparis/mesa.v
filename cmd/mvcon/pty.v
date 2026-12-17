@@ -80,8 +80,8 @@ pub fn spawn_pty(cmd_args []string, cols int, rows int, px_w int, px_h int) !&Pt
 
 	mut argv_strs := if cmd_args.len > 0 { cmd_args.clone() } else { [default_shell()] }
 	mut argv_ptrs := []&char{cap: argv_strs.len + 1}
-	for s in argv_strs {
-		argv_ptrs << &char(s.str)
+	for i in 0 .. argv_strs.len {
+		argv_ptrs << &char(argv_strs[i].str)
 	}
 	argv_ptrs << unsafe { &char(nil) }
 
