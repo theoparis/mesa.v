@@ -13,6 +13,7 @@ mut:
 	fd          int
 	owns_fd     bool
 	kms         &drm.KmsDisplay = unsafe { nil }
+	x11_display voidptr
 	mgr         drm.Bufmgr
 	mgr_valid   bool
 }
@@ -20,17 +21,21 @@ mut:
 @[heap]
 struct Surface {
 mut:
-	display   &Display
-	width     int
-	height    int
-	pitch     u32
-	is_bgra   bool
-	is_window bool
-	buffer    drm.Buffer
-	buffers   [2]drm.Buffer
-	fb_ids    [2]u32
-	back_idx  int
-	kms       &drm.KmsDisplay = unsafe { nil }
+	display     &Display
+	width       int
+	height      int
+	pitch       u32
+	is_bgra     bool
+	is_window   bool
+	buffer      drm.Buffer
+	buffers     [2]drm.Buffer
+	fb_ids      [2]u32
+	back_idx    int
+	kms         &drm.KmsDisplay = unsafe { nil }
+	x11_win     voidptr
+	depth_bo    drm.Buffer
+	has_depth   bool
+	depth_pitch u32
 }
 
 fn (s &Surface) active_buffer() &drm.Buffer {
@@ -101,6 +106,12 @@ struct Framebuffer {
 mut:
 	id           u32
 	color_tex_id u32
+	depth_rbo_id u32
+	depth_bo     drm.Buffer
+	has_depth    bool
+	depth_pitch  u32
+	depth_w      int
+	depth_h      int
 }
 
 @[heap]
@@ -173,8 +184,29 @@ mut:
 	fill_size_inv_loc i32 = -1
 	sampler_loc       i32 = -1
 	mask_sampler_loc  i32 = -1
+	vp_matrix_loc     i32 = -1
+	offset_loc        i32 = -1
 	uses_mask         bool
 	atlas_dim_inv     f32 = 1.0
+}
+
+@[heap]
+struct SamplerObject {
+mut:
+	id         u32
+	min_linear bool
+	mag_linear bool
+	clamp_s    bool = true
+	clamp_t    bool = true
+}
+
+@[heap]
+struct RenderbufferObject {
+mut:
+	id     u32
+	width  int
+	height int
+	format u32
 }
 
 @[heap]
@@ -189,9 +221,11 @@ mut:
 	blend_dst            u32
 	blend_src_alpha      u32
 	blend_dst_alpha      u32
+	depth_test_enabled   bool
+	cull_face_enabled    bool
 	texture_2d_enabled   bool
 	active_tex_unit      int
-	bound_textures_2d    [8]u32
+	bound_textures_2d    [16]u32
 	bound_texture_2d     u32
 	next_texture_id      u32
 	textures             map[u32]&Texture
@@ -219,6 +253,13 @@ mut:
 	color_mask          [4]bool = [true, true, true, true]!
 	unpack_row_length   int
 	pack_row_length     int
+	next_sampler_id     u32 = 1
+	samplers            map[u32]&SamplerObject
+	bound_samplers      [16]u32
+	next_rbo_id         u32 = 1
+	rbos                map[u32]&RenderbufferObject
+	bound_rbo           u32
+	bound_uniform_buf   u32
 	clear_color         [4]f32
 	color               [4]f32
 	texcoord            [2]f32
@@ -271,6 +312,10 @@ fn new_gl_context() &Context {
 		shaders:          map[u32]&ShaderObject{}
 		programs:         map[u32]&ProgramObject{}
 		color_mask:       [true, true, true, true]!
+		next_sampler_id:  1
+		samplers:         map[u32]&SamplerObject{}
+		next_rbo_id:      1
+		rbos:             map[u32]&RenderbufferObject{}
 		pack_alignment:   4
 		unpack_alignment: 4
 		matrix_mode:      0x1700 // GL_MODELVIEW

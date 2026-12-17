@@ -77,7 +77,7 @@ static void *icd_get_proc_address(const char *procName) {
 
 static const char *icd_get_vendor_string(int name) {
 	if (name == __EGL_VENDOR_STRING_PLATFORM_EXTENSIONS) {
-		return "EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm";
+		return "EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_MESA_platform_surfaceless";
 	}
 	return NULL;
 }

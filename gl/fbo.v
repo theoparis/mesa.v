@@ -131,6 +131,77 @@ pub fn mv_gl_gen_framebuffers(n i32, framebuffers &u32) {
 	}
 }
 
+fn ensure_draw_depth_buffer(ctx &Context, width int, height int) (&drm.Buffer, u32) {
+	if g_current_display == unsafe { nil } || width <= 0 || height <= 0 {
+		return unsafe { nil }, 0
+	}
+	if ctx.bound_draw_fbo != 0 {
+		mut fb := ctx.fbos[ctx.bound_draw_fbo] or { return unsafe { nil }, 0 }
+		if fb.has_depth && fb.depth_w == width && fb.depth_h == height {
+			return &fb.depth_bo, fb.depth_pitch
+		}
+		if fb.has_depth {
+			fb.depth_bo.wait(gl_wait_timeout_ns) or {}
+			fb.depth_bo.unref()
+			fb.has_depth = false
+		}
+		// Gen9 Y-tiled depth buffers require height aligned to 32 rows (1 tile).
+		aligned_h := ((height + 31) / 32) * 32
+		dbo, dpitch := g_current_display.mgr.alloc_tiled('fbo depth32f', width, aligned_h, 4, drm.tiling_y) or {
+			return unsafe { nil }, 0
+		}
+		fb.depth_bo = dbo
+		fb.depth_pitch = dpitch
+		fb.depth_w = width
+		fb.depth_h = height
+		fb.has_depth = true
+		return &fb.depth_bo, fb.depth_pitch
+	}
+	if g_draw_surface == unsafe { nil } {
+		return unsafe { nil }, 0
+	}
+	mut s := g_draw_surface
+	if s.has_depth && s.width == width && s.height == height {
+		return &s.depth_bo, s.depth_pitch
+	}
+	if s.has_depth {
+		s.depth_bo.wait(gl_wait_timeout_ns) or {}
+		s.depth_bo.unref()
+		s.has_depth = false
+	}
+	aligned_h := ((height + 31) / 32) * 32
+	dbo, dpitch := g_current_display.mgr.alloc_tiled('surface depth32f', width, aligned_h, 4, drm.tiling_y) or {
+		return unsafe { nil }, 0
+	}
+	s.depth_bo = dbo
+	s.depth_pitch = dpitch
+	s.has_depth = true
+	return &s.depth_bo, s.depth_pitch
+}
+
+fn gl_cmp_to_gen9(func u32) u32 {
+	return match func {
+		0x0200 { gen9.cmp_never }
+		0x0201 { gen9.cmp_less }
+		0x0202 { gen9.cmp_equal }
+		0x0203 { gen9.cmp_lequal }
+		0x0204 { gen9.cmp_greater }
+		0x0205 { gen9.cmp_notequal }
+		0x0206 { gen9.cmp_gequal }
+		0x0207 { gen9.cmp_always }
+		else { gen9.cmp_less }
+	}
+}
+
+fn gl_cull_to_gen9(mode u32) u32 {
+	return match mode {
+		0x0404 { gen9.cull_front }
+		0x0405 { gen9.cull_back }
+		0x0408 { gen9.cull_both }
+		else { gen9.cull_none }
+	}
+}
+
 @[export: 'glDeleteFramebuffers']
 pub fn mv_gl_delete_framebuffers(n i32, framebuffers &u32) {
 	mut ctx := current_gl_context()
@@ -145,6 +216,12 @@ pub fn mv_gl_delete_framebuffers(n i32, framebuffers &u32) {
 		id := unsafe { framebuffers[i] }
 		if id == 0 {
 			continue
+		}
+		if fb := ctx.fbos[id] {
+			if fb.has_depth {
+				fb.depth_bo.wait(gl_wait_timeout_ns) or {}
+				fb.depth_bo.unref()
+			}
 		}
 		if ctx.bound_draw_fbo == id {
 			ctx.bound_draw_fbo = 0

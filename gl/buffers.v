@@ -585,10 +585,24 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 				uv[1] = (off_y + raw_y) * us.fvals[1]
 			}
 		}
+		if prog.offset_loc > 0 {
+			if uo := prog.uniforms[prog.offset_loc] {
+				pos[0] += uo.fvals[0]
+				pos[1] += uo.fvals[1]
+				pos[2] += uo.fvals[2]
+			}
+		}
+		if prog.vp_matrix_loc > 0 {
+			if um := prog.uniforms[prog.vp_matrix_loc] {
+				if um.count == 16 {
+					tx, ty, tz, tw := transform_vec4(um.fvals, pos[0], pos[1], pos[2], pos[3])
+					pos = [tx, ty, tz, tw]!
+				}
+			}
+		}
 		if prog.v_matrix_loc > 0 {
 			if u := prog.uniforms[prog.v_matrix_loc] {
-				// glamor's v_matrix is vec4(scale_x, off_x, scale_y, off_y),
-				// or vec4(scale_x, off_x, scale_y, off_y) indexed as .xz + .yw:
+				// glamor's v_matrix is vec4(scale_x, off_x, scale_y, off_y):
 				// gl_Position.x = raw_x * v_matrix.x + v_matrix.y
 				// gl_Position.y = raw_y * v_matrix.z + v_matrix.w
 				if u.count == 4 {
@@ -596,6 +610,17 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 					pos[1] = raw_y * u.fvals[2] + u.fvals[3]
 				}
 			}
+		}
+		// Generic color attribute (slot 3 or named a_color/color) if enabled.
+		mut col_slot := 3
+		if c := prog.attrib_locs['a_color'] {
+			col_slot = int(c)
+		} else if c := prog.attrib_locs['color'] {
+			col_slot = int(c)
+		}
+		if col_slot >= 0 && col_slot < 16 && vao.attribs[col_slot].enabled {
+			c4 := read_attrib_f32(ctx, vao.attribs[col_slot], idx)
+			col = [c4[0], c4[1], c4[2], c4[3]]!
 		}
 	}
 	return GlVertex{

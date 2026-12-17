@@ -154,6 +154,8 @@ pub fn mv_gl_create_program() u32 {
 		fill_size_inv_loc: -1
 		sampler_loc:       -1
 		mask_sampler_loc:  -1
+		vp_matrix_loc:     -1
+		offset_loc:        -1
 		atlas_dim_inv:     1.0
 	}
 	return id
@@ -365,6 +367,12 @@ pub fn mv_gl_get_uniform_location(program u32, name &char) i32 {
 		if prog.sampler_loc < 0 {
 			prog.sampler_loc = loc
 		}
+	}
+	if n == 'u_vp' || n == 'vp' || n == 'mvp' || n == 'u_mvp' || n == 'proj' {
+		prog.vp_matrix_loc = loc
+	}
+	if n == 'u_offset' || n == 'offset' {
+		prog.offset_loc = loc
 	}
 	return loc
 }

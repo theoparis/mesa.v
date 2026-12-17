@@ -28,6 +28,22 @@ pub const blend_inv_src_alpha = u32(0x13)
 pub const blend_inv_dst_alpha = u32(0x14)
 pub const blend_inv_dst_color = u32(0x15)
 
+// Gen9 3D_Compare_Function encodings (matches Mesa gen9).
+pub const cmp_always = u32(0)
+pub const cmp_never = u32(1)
+pub const cmp_less = u32(2)
+pub const cmp_equal = u32(3)
+pub const cmp_lequal = u32(4)
+pub const cmp_greater = u32(5)
+pub const cmp_notequal = u32(6)
+pub const cmp_gequal = u32(7)
+
+// Gen9 CULLMODE encodings for 3DSTATE_RASTER.
+pub const cull_both = u32(0)
+pub const cull_none = u32(1)
+pub const cull_front = u32(2)
+pub const cull_back = u32(3)
+
 pub struct Vertex {
 pub mut:
 	x  f32
@@ -56,6 +72,13 @@ pub mut:
 	blend_dst       u32 = blend_zero
 	blend_src_alpha u32 = blend_one
 	blend_dst_alpha u32 = blend_zero
+	depth_test      bool
+	depth_write     bool
+	depth_func      u32         = cmp_less
+	depth_bo        &drm.Buffer = unsafe { nil }
+	depth_pitch     u32
+	cull_mode       u32 = cull_none
+	front_cw        bool
 	textured        bool
 	tex_bo          &drm.Buffer = unsafe { nil }
 	tex_width       u32
@@ -99,6 +122,8 @@ const so_vf_topology = u32(75)
 const so_multisample = u32(13)
 const so_sample_mask = u32(24)
 const so_depth_buffer = u32(5)
+const so_clear_params = u32(4)
+const pc_depth_cache_flush = u32(1) << 0
 const so_urb_vs = u32(48)
 const so_urb_hs = u32(49)
 const so_urb_ds = u32(50)
@@ -238,8 +263,7 @@ fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_m
 	d[32] = fbits(0.0)
 	d[33] = fbits(1.0)
 	// SF_CLIP_VIEWPORT at offset 192: NDC -> surface coordinates.
-	// Default window/pbuffer surfaces flip Y (GL bottom-left -> top-left scanout);
-	// FBOs map GL y=0 (NDC -1) directly to memory row 0 (matching texture v=0).
+	// OpenGL clip z in [-1, 1] maps to Gen9 depth [0, 1] via z_ndc * 0.5 + 0.5.
 	x0 := f32(state.viewport[0])
 	y0 := if state.y_flip {
 		f32(height) - (f32(state.viewport[1]) + f32(state.viewport[3]))
@@ -250,10 +274,10 @@ fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_m
 	vh := f32(state.viewport[3])
 	d[48] = fbits(vw * 0.5)
 	d[49] = fbits(if state.y_flip { -vh * 0.5 } else { vh * 0.5 })
-	d[50] = fbits(1.0)
+	d[50] = fbits(0.5)
 	d[51] = fbits(x0 + vw * 0.5)
 	d[52] = fbits(y0 + vh * 0.5)
-	d[53] = fbits(0.0)
+	d[53] = fbits(0.5)
 	d[56] = fbits(-16.0)
 	d[57] = fbits(16.0)
 	d[58] = fbits(-16.0)
@@ -531,11 +555,7 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	b.emit((u32(1) << 1) | (u32(1) << 10)) // viewport transform enable, statistics
 	b.emit(0)
 	b.emit(0)
-	b.emit(h(so_raster, 5))
-	b.emit(u32(1) << 16) // cull mode NONE
-	b.emit(0)
-	b.emit(0)
-	b.emit(0)
+	emit_raster(mut b, state)
 	num_attrs := if textured { u32(2) } else { u32(1) }
 	b.emit(h(so_sbe, 6))
 	b.emit((u32(1) << 5) | (u32(1) << 11) | (u32(1) << 21) | (num_attrs << 22) | (u32(1) << 28) | (u32(1) << 29))
@@ -549,7 +569,14 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 		b.emit(0)
 	}
 	b.emit(h(so_wm, 2))
-	b.emit((u32(1) << 31) | (u32(1) << 11)) // statistics + perspective pixel barycentrics
+	// Statistics (31) | Perspective Pixel Barycentrics (11) | Early Depth/Stencil Control = NORMAL (0 << 9)
+	// | Point Rasterization Rule = UPPER_RIGHT | Line End Cap Antialiasing = 0
+	b.emit((u32(1) << 31) | (u32(1) << 11))
+	b.emit(h(so_wm_hz_op, 5))
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
 
 	// Viewports, scissor, and drawing rectangle.
 	b.emit(h(so_viewport_sf_clip, 2))
@@ -566,7 +593,9 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	// Pixel stage.
 	emit_ps(mut b, ps_off, textured, masked)
 	b.emit(h(so_ps_extra, 2))
-	b.emit((u32(1) << 31) | (u32(1) << 8)) // pixel shader valid + attribute enable
+	// Pixel Shader Valid (31) | Attribute Enable (8) | Pixel Shader Computed Depth Mode (bit 14 = PSCDEPTH_OFF)
+	// When depth buffer is active, ensure EarlyZ / interpolated depth flows by keeping PSCDEPTH_OFF (0).
+	b.emit((u32(1) << 31) | (u32(1) << 8))
 	b.emit(h(so_ps_blend, 2))
 	if state.blend_enabled {
 		b.emit((u32(1) << 30) | (u32(1) << 29) | ((state.blend_src & 0x1f) << 24) | ((state.blend_dst & 0x1f) << 19) | ((state.blend_src_alpha & 0x1f) << 14) | ((state.blend_dst_alpha & 0x1f) << 9))
@@ -577,19 +606,13 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	b.emit(64 | 1) // COLOR_CALC_STATE offset 64, pointer valid
 	b.emit(h(so_blend_state_pointers, 2))
 	b.emit(0 | 1) // BLEND_STATE offset 0, pointer valid
-	b.emit(h(so_wm_depth_stencil, 4))
-	b.emit(0)
-	b.emit(0)
-	b.emit(0)
+	has_depth := state.depth_bo != unsafe { nil } && state.depth_pitch > 0
+	emit_wm_depth_stencil(mut b, state, has_depth)
 	b.emit(h(so_multisample, 2))
 	b.emit(0)
 	b.emit(h(so_sample_mask, 2))
 	b.emit(1)
-	b.emit(h(so_depth_buffer, 8))
-	b.emit(u32(7) << 29) // SURFTYPE_NULL
-	for _ in 0 .. 6 {
-		b.emit(0)
-	}
+	emit_depth_buffer(mut b, state.depth_bo, width, height, state.depth_pitch)
 
 	// Binding table and sampler state pointers.
 	b.emit(h(so_binding_table_pointers_ps, 2))
@@ -623,6 +646,124 @@ mut:
 }
 
 __global g_shader_cache = ShaderCache{}
+
+fn emit_raster(mut b Batch, state DrawState) {
+	// 3DSTATE_RASTER DW1 (gen9.xml bits 32..63):
+	// bit 0 (32): Viewport Z Near Clip Test Enable
+	// bit 16..17 (48..49): Cull Mode
+	// bit 21 (53): Front Winding (1 = CCW)
+	// bit 26 (58): Viewport Z Far Clip Test Enable
+	eff_ccw := if state.y_flip { !state.front_cw } else { state.front_cw }
+	mut dw1 := (state.cull_mode & 3) << 16
+	if eff_ccw {
+		dw1 |= u32(1) << 21
+	}
+	if state.depth_test || state.depth_write {
+		dw1 |= (u32(1) << 0) | (u32(1) << 26)
+	}
+	b.emit(h(so_raster, 5))
+	b.emit(dw1)
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
+}
+
+const so_wm_hz_op = u32(82)
+
+fn emit_wm_depth_stencil(mut b Batch, state DrawState, has_depth bool) {
+	// Gen9 3DSTATE_WM_DEPTH_STENCIL (4 dwords, gen8/gen9.xml):
+	// DW1: Depth Test Enable (bit 1), Depth Buffer Write Enable (bit 2),
+	//      Depth Test Function (bits 7:5), Stencil bits in upper bits.
+	// DW2-3: Backface stencil / ref values.
+	mut dw1 := u32(0)
+	if has_depth {
+		if state.depth_test {
+			dw1 |= u32(1) << 1 // Depth Test Enable
+			dw1 |= (state.depth_func & 7) << 5 // Depth Test Function
+		} else {
+			dw1 |= cmp_always << 5
+		}
+		if state.depth_write {
+			dw1 |= u32(1) << 0 // Depth Buffer Write Enable (bit 32 = DW1 bit 0)
+		}
+	}
+	b.emit(h(so_wm_depth_stencil, 4))
+	b.emit(dw1)
+	b.emit(0)
+	b.emit(0)
+}
+
+fn emit_depth_buffer(mut b Batch, depth_bo &drm.Buffer, width u32, height u32, pitch u32) {
+	if depth_bo == unsafe { nil } || pitch == 0 {
+		b.emit(h(so_depth_buffer, 8))
+		b.emit(u32(7) << 29) // SURFTYPE_NULL
+		for _ in 0 .. 6 {
+			b.emit(0)
+		}
+		return
+	}
+	// Gen9 3DSTATE_DEPTH_BUFFER (8 dwords, gen9.xml):
+	// DW1: Surface Type = SURFTYPE_2D (1 << 29) | Depth Write Enable (1 << 28)
+	//      | Surface Format = D32_FLOAT (1 << 18) | Surface Pitch (bits 17:0 = pitch - 1)
+	// DW2-3: Surface Base Address (64-bit)
+	// DW4: Height (bits 31:18 = height - 1) | Width (bits 17:4 = width - 1)
+	// DW5: Depth / Min Array Element / MOCS
+	// DW6: 0
+	// DW7: Render Target View Extent / Surface QPitch
+	b.emit(h(so_depth_buffer, 8))
+	b.emit((u32(1) << 29) | (u32(1) << 28) | (u32(1) << 18) | ((pitch - 1) & 0x3ffff))
+	b.emit_address(depth_bo, 0, drm.domain_render, drm.domain_render)
+	b.emit((((width - 1) & 0x3fff) << 4) | (((height - 1) & 0x3fff) << 18))
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
+	b.emit(h(u32(7), 5)) // 3DSTATE_HIER_DEPTH_BUFFER (subop 7, disabled)
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
+	b.emit(h(u32(6), 5)) // 3DSTATE_STENCIL_BUFFER (subop 6, disabled)
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
+	b.emit(0)
+	b.emit(h(so_clear_params, 3)) // 3DSTATE_CLEAR_PARAMS (subop 4, disabled)
+	b.emit(0)
+	b.emit(0)
+}
+
+// Clear a Y-tiled D32_FLOAT depth buffer via CPU write (since XY_COLOR_BLT is
+// linear-only; Y-tile layout is 128-byte x 32-row tiles where every 4-byte
+// pixel has identical clear value when clearing the full buffer!).
+// Clear the depth buffer on-GPU using a full-screen 3D depth-only draw
+// (or 3DSTATE_WM_HZ_OP / full-screen depth write) + CPU zero/fill fallback.
+// Using GPU depth write guarantees Y-tile address swizzling + depth cache
+// coherence with subsequent 3D draws without CPU GTT map coherency issues.
+pub fn clear_depth_buffer(mgr &drm.Bufmgr, depth_bo &drm.Buffer, depth_val f32) ! {
+	if depth_bo == unsafe { nil } {
+		return
+	}
+	// First fill via GTT CPU map (libdrm's bo_map uses GTT mmap which handles
+	// Y-tiling swizzling cleanly; flushing caches afterwards).
+	depth_bo.wait(5_000_000_000) or {}
+	ptr := depth_bo.map(true)!
+	bits := math.f32_bits(depth_val)
+	count := int(depth_bo.size / 4)
+	unsafe {
+		mut p := &u32(ptr)
+		for i in 0 .. count {
+			p[i] = bits
+		}
+	}
+	depth_bo.unmap()!
+	// Emit a PIPE_CONTROL depth+render cache flush so GPU sees the clear.
+	mut b := new_batch(mgr)!
+	defer { b.release() }
+	b.ring = drm.exec_render
+	emit_pipe_control(mut b, pc_cs_stall | pc_depth_cache_flush | pc_render_target_cache_flush | pc_dc_flush_enable | pc_state_cache_invalidate)
+	b.finish()
+	b.submit()!
+}
 
 pub fn invalidate_shader_cache() {
 	if g_shader_cache.valid {

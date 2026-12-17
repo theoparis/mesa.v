@@ -543,6 +543,10 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 		set_gl_error(gl_invalid_operation)
 		return
 	}
+	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: back slice 0 with our bound 2D texture
+		mv_gl_tex_image_2d(gl_texture_2d, level, internalformat, width, height, border, format, typ, data)
+		return
+	}
 	if target != tex2_gl_texture_3d {
 		set_gl_error(gl_invalid_enum)
 		return
@@ -566,10 +570,15 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 
 @[export: 'glTexSubImage3D']
 pub fn mv_gl_tex_sub_image3_d(target u32, level i32, xoffset i32, yoffset i32, zoffset i32, width i32, height i32, depth i32, format u32, typ u32, data voidptr) {
-	_ = data
 	mut ctx := current_gl_context()
 	if ctx == unsafe { nil } {
 		set_gl_error(gl_invalid_operation)
+		return
+	}
+	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: upload slice 0 when zoffset == 0
+		if zoffset == 0 && depth >= 1 {
+			mv_gl_tex_sub_image_2d(gl_texture_2d, level, xoffset, yoffset, width, height, format, typ, data)
+		}
 		return
 	}
 	if target != tex2_gl_texture_3d {

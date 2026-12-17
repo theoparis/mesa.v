@@ -28,10 +28,14 @@ const gl_one_minus_dst_alpha = u32(0x0305)
 const gl_dst_color = u32(0x0306)
 const gl_one_minus_dst_color = u32(0x0307)
 
+const gl_cull_face = u32(0x0b44)
+const gl_depth_test = u32(0x0b71)
 const gl_viewport = u32(0x0ba2)
 const gl_blend = u32(0x0be2)
 const gl_scissor_box = u32(0x0c10)
 const gl_scissor_test = u32(0x0c11)
+const gl_texture_cube_map_seamless = u32(0x884f)
+const gl_num_extensions = u32(0x821d)
 const gl_unpack_alignment = u32(0x0cf5)
 const gl_pack_alignment = u32(0x0d05)
 const gl_max_texture_size = u32(0x0d33)
@@ -116,8 +120,8 @@ pub fn mv_gl_get_string(name u32) &char {
 	return match name {
 		gl_vendor { c'mesa-v' }
 		gl_renderer { c'mesa-v Intel Iris (Gen9)' }
-		gl_version { c'2.1 mesa-v 0.0.1' }
-		gl_shading_language_version { c'1.20 mesa-v' }
+		gl_version { c'3.3 mesa-v 0.0.1' }
+		gl_shading_language_version { c'3.30 mesa-v' }
 		gl_extensions { gl_extensions_str }
 		else {
 			set_gl_error(gl_invalid_enum)
@@ -147,6 +151,12 @@ pub fn mv_gl_enable(cap u32) {
 		gl_scissor_test { ctx.scissor_test_enabled = true }
 		gl_blend { ctx.blend_enabled = true }
 		gl_texture_2d { ctx.texture_2d_enabled = true }
+		gl_depth_test { ctx.depth_test_enabled = true }
+		gl_cull_face { ctx.cull_face_enabled = true }
+		gl_texture_cube_map_seamless, 0x0b70, 0x0b90, 0x0bd0, 0x8037, 0x809d, 0x809e, 0x8642,
+		0x8db9 {
+			// Accept standard 3D caps (FOG/STENCIL_TEST/DITHER/POLYGON_OFFSET_FILL/MULTISAMPLE/SAMPLE_ALPHA_TO_COVERAGE/PROGRAM_POINT_SIZE/FRAMEBUFFER_SRGB/seamless cubemap).
+		}
 		else { set_gl_error(gl_invalid_enum) }
 	}
 }
@@ -161,6 +171,11 @@ pub fn mv_gl_disable(cap u32) {
 		gl_scissor_test { ctx.scissor_test_enabled = false }
 		gl_blend { ctx.blend_enabled = false }
 		gl_texture_2d { ctx.texture_2d_enabled = false }
+		gl_depth_test { ctx.depth_test_enabled = false }
+		gl_cull_face { ctx.cull_face_enabled = false }
+		gl_texture_cube_map_seamless, 0x0b70, 0x0b90, 0x0bd0, 0x8037, 0x809d, 0x809e, 0x8642,
+		0x8db9 {
+		}
 		else { set_gl_error(gl_invalid_enum) }
 	}
 }
@@ -245,8 +260,7 @@ pub fn mv_gl_clear(mask u32) {
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	// This increment has a color attachment only; depth/stencil bits are no-ops.
-	if (mask & gl_color_buffer_bit) == 0 {
+	if (mask & (gl_color_buffer_bit | gl_depth_buffer_bit)) == 0 {
 		return
 	}
 	rt := current_draw_target(ctx) or {
@@ -255,6 +269,16 @@ pub fn mv_gl_clear(mask u32) {
 	}
 	// Flush pending 3D draws before BLT/CPU clear so ordering is preserved.
 	gen9.flush_render_batch() or {}
+	if (mask & gl_depth_buffer_bit) != 0 {
+		depth_bo, _ := ensure_draw_depth_buffer(ctx, rt.width, rt.height)
+		if depth_bo != unsafe { nil } {
+			ff_ready()
+			gen9.clear_depth_buffer(&g_current_display.mgr, depth_bo, f32(g_ff_state.clear_depth)) or {}
+		}
+	}
+	if (mask & gl_color_buffer_bit) == 0 {
+		return
+	}
 	mut x := 0
 	mut y := 0
 	mut width := rt.width
@@ -381,10 +405,65 @@ pub fn mv_gl_get_integerv(pname u32, data &i32) {
 		}
 		gl_major_version {
 			unsafe {
-				data[0] = 2
+				data[0] = 3
 			}
 		}
 		gl_minor_version {
+			unsafe {
+				data[0] = 3
+			}
+		}
+		gl_num_extensions {
+			unsafe {
+				data[0] = i32(gl_extension_list.len)
+			}
+		}
+		0x821e { // GL_CONTEXT_FLAGS
+			unsafe {
+				data[0] = 0
+			}
+		}
+		0x9126 { // GL_CONTEXT_PROFILE_MASK
+			unsafe {
+				data[0] = 1 // GL_CONTEXT_CORE_PROFILE_BIT
+			}
+		}
+		0x88ff { // GL_MAX_ARRAY_TEXTURE_LAYERS
+			unsafe {
+				data[0] = 256
+			}
+		}
+		0x8872, 0x8b4d { // GL_MAX_TEXTURE_IMAGE_UNITS / GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS
+			unsafe {
+				data[0] = 16
+			}
+		}
+		0x8b4a { // GL_MAX_VERTEX_UNIFORM_COMPONENTS
+			unsafe {
+				data[0] = 4096
+			}
+		}
+		0x8869 { // GL_MAX_VERTEX_ATTRIBS
+			unsafe {
+				data[0] = 16
+			}
+		}
+		0x8cdf { // GL_MAX_COLOR_ATTACHMENTS
+			unsafe {
+				data[0] = 1
+			}
+		}
+		0x851c { // GL_MAX_CUBE_MAP_TEXTURE_SIZE
+			unsafe {
+				data[0] = 4096
+			}
+		}
+		0x8073 { // GL_MAX_3D_TEXTURE_SIZE
+			unsafe {
+				data[0] = 256
+			}
+		}
+		0x84ff { // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
 			unsafe {
 				data[0] = 1
 			}
@@ -392,6 +471,44 @@ pub fn mv_gl_get_integerv(pname u32, data &i32) {
 		gl_max_texture_size, gl_max_renderbuffer_size {
 			unsafe {
 				data[0] = 4096
+			}
+		}
+		0x80a9, 0x0d50 { // GL_SAMPLES / GL_SUBPIXEL_BITS
+			unsafe {
+				data[0] = 0
+			}
+		}
+		0x8c8a { // GL_MAX_TEXTURE_LOD_BIAS
+			unsafe {
+				data[0] = 0
+			}
+		}
+		0x8d57 { // GL_MAX_SAMPLES
+			unsafe {
+				data[0] = 1
+			}
+		}
+		0x8b8d { // GL_CURRENT_PROGRAM
+			unsafe {
+				data[0] = i32(ctx.current_program)
+			}
+		}
+		0x8894, 0x8895 { // GL_ARRAY_BUFFER_BINDING / GL_ELEMENT_ARRAY_BUFFER_BINDING
+			unsafe {
+				data[0] = if pname == 0x8894 {
+					i32(ctx.bound_array_buf)
+				} else {
+					i32(ctx.bound_element_buf)
+				}
+			}
+		}
+		0x8ca6, 0x8ca7, 0x8ca8, 0x8ca9 { // GL_FRAMEBUFFER_BINDING / DRAW / READ
+			unsafe {
+				data[0] = if pname == 0x8ca8 {
+					i32(ctx.bound_read_fbo)
+				} else {
+					i32(ctx.bound_draw_fbo)
+				}
 			}
 		}
 		gl_max_viewport_dims {
@@ -861,7 +978,7 @@ pub fn mv_gl_active_texture(texture u32) {
 	if ctx == unsafe { nil } {
 		return
 	}
-	if texture < 0x84c0 || texture >= 0x84c0 + 8 {
+	if texture < 0x84c0 || texture >= 0x84c0 + 16 {
 		set_gl_error(gl_invalid_enum)
 		return
 	}
@@ -875,15 +992,18 @@ pub fn mv_gl_bind_texture(target u32, texture u32) {
 	if ctx == unsafe { nil } {
 		return
 	}
-	if target != gl_texture_2d {
+	is_supported_target := target == gl_texture_2d || target == 0x8c1a || target == 0x8513 || target == 0x806f
+	if !is_supported_target {
 		set_gl_error(gl_invalid_enum)
 		return
 	}
 	if texture != 0 {
 		ensure_texture(mut ctx, texture)
 	}
-	ctx.bound_texture_2d = texture
-	ctx.bound_textures_2d[ctx.active_tex_unit] = texture
+	if target == gl_texture_2d || target == 0x8c1a {
+		ctx.bound_texture_2d = texture
+		ctx.bound_textures_2d[ctx.active_tex_unit] = texture
+	}
 }
 
 @[export: 'glTexParameteri']
@@ -892,7 +1012,8 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 	if ctx == unsafe { nil } {
 		return
 	}
-	if target != gl_texture_2d {
+	is_supported_target := target == gl_texture_2d || target == 0x8c1a || target == 0x8513 || target == 0x806f
+	if !is_supported_target {
 		set_gl_error(gl_invalid_enum)
 		return
 	}
@@ -902,11 +1023,8 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 	mut t := ensure_texture(mut ctx, ctx.bound_texture_2d)
 	match pname {
 		gl_texture_min_filter {
-			if param != gl_nearest && param != gl_linear {
-				set_gl_error(gl_invalid_enum)
-				return
-			}
-			t.min_linear = (param == gl_linear)
+			// Accept mipmap minification modes (0x2700..0x2703) by mapping to nearest/linear.
+			t.min_linear = (param == gl_linear || param == 0x2701 || param == 0x2703)
 		}
 		gl_texture_mag_filter {
 			if param != gl_nearest && param != gl_linear {
@@ -922,9 +1040,6 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 			t.clamp_t = (param == gl_clamp || param == gl_clamp_to_edge || param == gl_clamp_to_border)
 		}
 		gl_texture_swizzle_r {
-			// glamor sets SWIZZLE_R=GL_ZERO when sampling an R8 glyph/mask atlas
-			// into a color FBO (combined with SWIZZLE_A=GL_RED). Using scs_rrrr
-			// produces (R,R,R,R) so fg * tex == fg * mask.a for premultiplied Over.
 			if t.hw_format == gen9.surface_format_r8 {
 				if param == 0 {
 					t.hw_scs = gen9.scs_rrrr
@@ -940,6 +1055,9 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 					t.hw_scs = gen9.scs_rrrr
 				}
 			}
+		}
+		0x813d, 0x813c, 0x813a, 0x813b, 0x8072, 0x84fe {
+			// GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_BASE_LEVEL, MIN_LOD, MAX_LOD, WRAP_R, MAX_ANISOTROPY
 		}
 		else {
 			set_gl_error(gl_invalid_enum)
@@ -971,7 +1089,11 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 		set_gl_error(gl_invalid_enum)
 		return
 	}
-	if level != 0 || border != 0 || width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+	if level > 0 {
+		// Mipmap levels > 0 accepted as no-ops for base-level-only Gen9 textures.
+		return
+	}
+	if level < 0 || border != 0 || width <= 0 || height <= 0 || width > 4096 || height > 4096 {
 		set_gl_error(gl_invalid_value)
 		return
 	}
@@ -1044,7 +1166,10 @@ pub fn mv_gl_tex_sub_image_2d(target u32, level i32, xoffset i32, yoffset i32, w
 		set_gl_error(gl_invalid_enum)
 		return
 	}
-	if level != 0 || xoffset < 0 || yoffset < 0 || width < 0 || height < 0 {
+	if level > 0 {
+		return
+	}
+	if level < 0 || xoffset < 0 || yoffset < 0 || width < 0 || height < 0 {
 		set_gl_error(gl_invalid_value)
 		return
 	}
@@ -1349,6 +1474,7 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 	} else {
 		return
 	}
+	ff_ready()
 	mut state := gen9.DrawState{
 		rt_format:       rt.hw_format
 		y_flip:          !rt.is_fbo
@@ -1360,6 +1486,22 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 		blend_dst:       ctx.blend_dst
 		blend_src_alpha: ctx.blend_src_alpha
 		blend_dst_alpha: ctx.blend_dst_alpha
+		depth_test:      ctx.depth_test_enabled
+		depth_write:     g_ff_state.depth_mask
+		depth_func:      gl_cmp_to_gen9(g_ff_state.depth_func)
+		cull_mode:       if ctx.cull_face_enabled {
+			gl_cull_to_gen9(g_ff_state.cull_mode)
+		} else {
+			gen9.cull_none
+		}
+		front_cw:        g_ff_state.front_face == 0x0900 // GL_CW
+	}
+	if ctx.depth_test_enabled || g_ff_state.depth_mask {
+		dbo, dpitch := ensure_draw_depth_buffer(ctx, rt.width, rt.height)
+		if dbo != unsafe { nil } {
+			state.depth_bo = dbo
+			state.depth_pitch = dpitch
+		}
 	}
 	use_tex := ctx.texture_2d_enabled || (ctx.current_program != 0 && program_uses_texture(ctx))
 	mut tex_unit := 0
@@ -1368,14 +1510,14 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 		if prog := ctx.programs[ctx.current_program] {
 			if prog.sampler_loc > 0 {
 				if su := prog.uniforms[prog.sampler_loc] {
-					if su.ivals[0] >= 0 && su.ivals[0] < 8 {
+					if su.ivals[0] >= 0 && su.ivals[0] < 16 {
 						tex_unit = int(su.ivals[0])
 					}
 				}
 			}
 			if prog.uses_mask && prog.mask_sampler_loc > 0 {
 				if mu := prog.uniforms[prog.mask_sampler_loc] {
-					if mu.ivals[0] >= 0 && mu.ivals[0] < 8 {
+					if mu.ivals[0] >= 0 && mu.ivals[0] < 16 {
 						mask_unit = int(mu.ivals[0])
 					}
 				}

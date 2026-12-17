@@ -169,14 +169,10 @@ fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
 	b.emit((u32(1) << 1) | (u32(1) << 10))
 	b.emit(0)
 	b.emit(0)
-	b.emit(h(so_raster, 5))
-	b.emit(u32(1) << 16) // cull mode NONE
-	b.emit(0)
-	b.emit(0)
-	b.emit(0)
 	b.emit(h(so_wm, 2))
 	b.emit((u32(1) << 31) | (u32(1) << 11))
-	b.emit(h(so_wm_depth_stencil, 4))
+	b.emit(h(so_wm_hz_op, 5))
+	b.emit(0)
 	b.emit(0)
 	b.emit(0)
 	b.emit(0)
@@ -184,11 +180,6 @@ fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
 	b.emit(0)
 	b.emit(h(so_sample_mask, 2))
 	b.emit(1)
-	b.emit(h(so_depth_buffer, 8))
-	b.emit(u32(7) << 29) // SURFTYPE_NULL
-	for _ in 0 .. 6 {
-		b.emit(0)
-	}
 }
 
 pub fn flush_render_batch() ! {
@@ -219,7 +210,7 @@ pub fn flush_render_batch() ! {
 		rb.dyn_buf.write(rb.dyn_data.data, u64(rb.dyn_data.len * 4))!
 	}
 
-	emit_pipe_control(mut rb.batch, pc_cs_stall | pc_render_target_cache_flush | pc_dc_flush_enable)
+	emit_pipe_control(mut rb.batch, pc_cs_stall | pc_render_target_cache_flush | pc_depth_cache_flush | pc_dc_flush_enable)
 	rb.batch.finish()
 	rb.batch.submit()!
 }
@@ -279,11 +270,16 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 		rb.begin(mgr)!
 	}
 
-	// If switching render targets inside the same batch, flush RT cache between them.
-	if rb.draw_count > 0 && rb.last_rt_ptr != target.ptr {
-		emit_pipe_control(mut rb.batch, pc_cs_stall | pc_render_target_cache_flush | pc_dc_flush_enable | pc_texture_cache_invalidate)
+	// Flush RT + depth caches between draws when switching targets or depth state.
+	if rb.draw_count > 0 {
+		emit_pipe_control(mut rb.batch, pc_cs_stall | pc_depth_cache_flush | pc_render_target_cache_flush | pc_dc_flush_enable | pc_texture_cache_invalidate)
 	}
 	rb.last_rt_ptr = target.ptr
+	has_depth := state.depth_bo != unsafe { nil } && state.depth_pitch > 0
+	mut held_depth := &drm.Buffer(unsafe { nil })
+	if has_depth {
+		held_depth = rb.hold_bo(state.depth_bo)
+	}
 
 	cache := get_shader_cache(mgr)!
 	ps_off := if masked {
@@ -436,6 +432,10 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 	b.emit((dyn_base + 64) | 1)
 	b.emit(h(so_blend_state_pointers, 2))
 	b.emit(dyn_base | 1)
+
+	emit_raster(mut b, state)
+	emit_wm_depth_stencil(mut b, state, has_depth)
+	emit_depth_buffer(mut b, held_depth, width, height, state.depth_pitch)
 
 	b.emit(h(so_binding_table_pointers_ps, 2))
 	b.emit(bt_off)

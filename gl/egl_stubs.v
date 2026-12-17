@@ -164,11 +164,6 @@ pub fn mv_egl_stub_fence_nv(p0 voidptr) u32 {
 	return u32(0)
 }
 
-@[export: 'eglGetConfigAttrib']
-pub fn mv_egl_stub_get_config_attrib(p0 voidptr, p1 voidptr, p2 i32, p3 i32) u32 {
-	return u32(0)
-}
-
 @[export: 'eglGetDisplayDriverConfig']
 pub fn mv_egl_stub_get_display_driver_config(p0 voidptr) {
 }

@@ -40,7 +40,7 @@ $(LIBDIR)/libgbm.so.1: $(GBM_SRC) gbm/exports.map
 	mv $(LIBDIR)/libgbm.so $(LIBDIR)/libgbm.so.1
 	ln -sf libgbm.so.1 $(LIBDIR)/libgbm.so
 
-$(LIBDIR)/libmesa_v.so.0: $(LIB_SRC) gl/gl_teximage_shim.c gl/exports.map
+$(LIBDIR)/libmesa_v.so.0: $(LIB_SRC) gl/gl_teximage_shim.c gl/x11_present.c gl/x11_present.h gl/exports.map
 	@mkdir -p $(LIBDIR)
 	$(CC) -fPIC -O2 -c gl/gl_teximage_shim.c -o $(BUILD)/gl_teximage_shim.o
 	$(V) $(VFLAGS) -shared -o $(LIBDIR)/libmesa_v.so gl -ldflags '$(CURDIR)/$(BUILD)/gl_teximage_shim.o -Wl,-soname,libmesa_v.so.0 -Wl,--version-script,$(CURDIR)/gl/exports.map'

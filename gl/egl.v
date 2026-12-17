@@ -5,8 +5,15 @@ import intel.gen9
 
 #flag -ldl
 #include <dlfcn.h>
+#include "@VMODROOT/gl/x11_present.h"
+#flag @VMODROOT/gl/x11_present.c
 
 fn C.dlsym(handle voidptr, symbol &char) voidptr
+fn C.mv_x11_default_visual_id(x_dpy voidptr) i32
+fn C.mv_x11_win_create(x_dpy voidptr, win usize, out_w &i32, out_h &i32) voidptr
+fn C.mv_x11_win_query_size(handle voidptr, out_w &i32, out_h &i32)
+fn C.mv_x11_win_present(handle voidptr, bgra_pixels voidptr, w i32, h i32, pitch u32) i32
+fn C.mv_x11_win_destroy(handle voidptr)
 
 const egl_success = u32(0x3000)
 const egl_not_initialized = u32(0x3001)
@@ -59,7 +66,21 @@ const egl_read = i32(0x305a)
 
 const egl_platform_gbm_mesa = u32(0x31d7)
 const egl_platform_surfaceless_mesa = u32(0x31dd)
+const egl_platform_x11_ext = u32(0x31d5)
 const egl_bad_native_window = u32(0x300b)
+const egl_sample_buffers = i32(0x3032)
+const egl_samples = i32(0x3031)
+const egl_transparent_type = i32(0x3034)
+const egl_max_pbuffer_width = i32(0x302c)
+const egl_max_pbuffer_height = i32(0x302a)
+const egl_max_pbuffer_pixels = i32(0x302b)
+const egl_min_swap_interval = i32(0x303b)
+const egl_max_swap_interval = i32(0x303c)
+const egl_bind_to_texture_rgb = i32(0x3039)
+const egl_bind_to_texture_rgba = i32(0x303a)
+const egl_level = i32(0x3029)
+const egl_context_opengl_profile_mask = i32(0x30fd)
+const egl_context_flags_khr = i32(0x30fc)
 
 // page-readable probe for foreign native-display pointers: the kernel checks
 // address validity during the pipe write and returns EFAULT instead of
@@ -94,11 +115,13 @@ fn resolve_kms_handle(ptr voidptr) ?&drm.KmsDisplay {
 pub fn mv_egl_get_display(display_id voidptr) voidptr {
 	d := get_default_display()
 	if !g_display.initialized {
-		// a caller may hand us a KmsNativeHandle produced by drm.open_kms_display
-		// (mvcon); gbm/X display pointers fail the magic check harmlessly and
-		// fall back to the default render node (mesa-v is single-GPU)
 		if kms := resolve_kms_handle(display_id) {
 			g_display.kms = kms
+			g_display.x11_display = unsafe { nil }
+		} else if display_id != unsafe { nil } {
+			// Remember potential X11 Display* for eglGetConfigAttrib(EGL_NATIVE_VISUAL_ID)
+			// and eglCreateWindowSurface (validated lazily via XGetGeometry/XDefaultVisual).
+			g_display.x11_display = display_id
 		}
 	}
 	return d
@@ -107,7 +130,7 @@ pub fn mv_egl_get_display(display_id voidptr) voidptr {
 @[export: 'eglGetPlatformDisplay']
 pub fn mv_egl_get_platform_display(platform u32, native_display voidptr, attrib_list &i64) voidptr {
 	_ = attrib_list
-	if platform != 0 && platform != egl_platform_surfaceless_mesa && platform != egl_platform_gbm_mesa {
+	if platform != 0 && platform != egl_platform_surfaceless_mesa && platform != egl_platform_gbm_mesa && platform != egl_platform_x11_ext {
 		set_egl_error(egl_bad_parameter)
 		return unsafe { nil }
 	}
@@ -119,7 +142,7 @@ pub fn mv_egl_get_platform_display(platform u32, native_display voidptr, attrib_
 @[export: 'eglGetPlatformDisplayEXT']
 pub fn mv_egl_get_platform_display_ext(platform u32, native_display voidptr, attrib_list &i32) voidptr {
 	_ = attrib_list
-	if platform != 0 && platform != egl_platform_surfaceless_mesa && platform != egl_platform_gbm_mesa {
+	if platform != 0 && platform != egl_platform_surfaceless_mesa && platform != egl_platform_gbm_mesa && platform != egl_platform_x11_ext {
 		set_egl_error(egl_bad_parameter)
 		return unsafe { nil }
 	}
@@ -238,8 +261,8 @@ fn display_ready(dpy voidptr) bool {
 	return true
 }
 
-const egl_extensions_client = c'EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm'
-const egl_extensions_display = c'EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import EGL_MESA_image_dma_buf_export'
+const egl_extensions_client = c'EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_MESA_platform_surfaceless'
+const egl_extensions_display = c'EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import EGL_MESA_image_dma_buf_export'
 
 @[export: 'eglQueryString']
 pub fn mv_egl_query_string(dpy voidptr, name i32) &char {
@@ -285,8 +308,18 @@ fn config_matches(attrib_list &i32) !bool {
 					return false
 				}
 			}
-			egl_depth_size, egl_stencil_size {
-				if val > 0 {
+			egl_depth_size {
+				if val > 24 || val < 0 {
+					return false
+				}
+			}
+			egl_stencil_size {
+				if val > 8 || val < 0 {
+					return false
+				}
+			}
+			egl_sample_buffers, egl_samples {
+				if val > 1 {
 					return false
 				}
 			}
@@ -301,15 +334,16 @@ fn config_matches(attrib_list &i32) !bool {
 				}
 			}
 			egl_config_caveat {
-				if val != 0 {
+				if val != 0 && val != egl_none {
 					return false
 				}
 			}
-			egl_conformant, egl_native_visual_type, egl_native_visual_id, egl_native_renderable {
-				// No constraints beyond the single pbuffer config.
+			egl_conformant, egl_native_visual_type, egl_native_visual_id, egl_native_renderable,
+			egl_level, egl_transparent_type, egl_bind_to_texture_rgb, egl_bind_to_texture_rgba {
+				// Satisfied by our single RGBA8+D24S8 config.
 			}
 			else {
-				return error('unknown EGL attribute ${attr}')
+				// Ignore unknown attributes gracefully rather than rejecting standard EGL queries.
 			}
 		}
 		i += 2
@@ -362,6 +396,53 @@ pub fn mv_egl_get_configs(dpy voidptr, configs &voidptr, config_size i32, num_co
 	return egl_true
 }
 
+@[export: 'eglGetConfigAttrib']
+pub fn mv_egl_get_config_attrib(dpy voidptr, config voidptr, attribute i32, value &i32) u32 {
+	if !display_ready(dpy) {
+		return egl_false
+	}
+	if config != voidptr(g_config) {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	if value == unsafe { nil } {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	mut v := i32(0)
+	match attribute {
+		egl_config_id { v = 1 }
+		egl_buffer_size { v = 32 }
+		egl_red_size, egl_green_size, egl_blue_size, egl_alpha_size { v = 8 }
+		egl_depth_size { v = 24 }
+		egl_stencil_size { v = 8 }
+		egl_sample_buffers, egl_samples { v = 0 }
+		egl_surface_type { v = egl_pbuffer_bit | egl_window_bit }
+		egl_renderable_type, egl_conformant { v = egl_opengl_bit }
+		egl_config_caveat, egl_transparent_type { v = egl_none }
+		egl_native_renderable { v = i32(egl_true) }
+		egl_native_visual_type { v = 4 } // TrueColor
+		egl_native_visual_id {
+			vid := C.mv_x11_default_visual_id(g_display.x11_display)
+			v = if vid != 0 { vid } else { i32(0x21) }
+		}
+		egl_max_pbuffer_width, egl_max_pbuffer_height { v = 4096 }
+		egl_max_pbuffer_pixels { v = 4096 * 4096 }
+		egl_min_swap_interval { v = 0 }
+		egl_max_swap_interval { v = 1 }
+		egl_bind_to_texture_rgb, egl_bind_to_texture_rgba { v = i32(egl_true) }
+		egl_level { v = 0 }
+		else {
+			set_egl_error(egl_bad_attribute)
+			return egl_false
+		}
+	}
+	unsafe {
+		*value = v
+	}
+	return egl_true
+}
+
 @[export: 'eglCreateContext']
 pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr, attrib_list &i32) voidptr {
 	if !display_ready(dpy) {
@@ -389,16 +470,19 @@ pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr,
 			val := unsafe { attrib_list[i + 1] }
 			match attr {
 				egl_context_client_version, egl_context_major_version {
-					if val != 1 {
+					if val < 1 || val > 4 {
 						set_egl_error(egl_bad_match)
 						return unsafe { nil }
 					}
 				}
 				egl_context_minor_version {
-					if val != 0 {
+					if val < 0 || val > 6 {
 						set_egl_error(egl_bad_match)
 						return unsafe { nil }
 					}
+				}
+				egl_context_opengl_profile_mask, egl_context_flags_khr {
+					// Accept core/compatibility profile requests.
 				}
 				else {
 					set_egl_error(egl_bad_attribute)
@@ -494,47 +578,72 @@ pub fn mv_egl_create_window_surface(dpy voidptr, config voidptr, win voidptr, at
 		return unsafe { nil }
 	}
 	kms := resolve_kms_handle(win) or { g_display.kms }
-	if kms == unsafe { nil } || kms.width <= 0 || kms.height <= 0 {
-		set_egl_error(egl_bad_native_window)
-		return unsafe { nil }
+	if kms != unsafe { nil } && kms.width > 0 && kms.height > 0 {
+		pitch := ((u32(kms.width) * 4 + 63) / 64) * 64
+		size := u64(pitch) * u64(kms.height)
+		bo0 := g_display.mgr.alloc('egl window 0', size, 4096) or {
+			set_egl_error(egl_bad_alloc)
+			return unsafe { nil }
+		}
+		bo1 := g_display.mgr.alloc('egl window 1', size, 4096) or {
+			bo0.unref()
+			set_egl_error(egl_bad_alloc)
+			return unsafe { nil }
+		}
+		fb0 := kms.add_fb2(&bo0, u32(kms.width), u32(kms.height), pitch) or {
+			bo0.unref()
+			bo1.unref()
+			set_egl_error(egl_bad_alloc)
+			return unsafe { nil }
+		}
+		fb1 := kms.add_fb2(&bo1, u32(kms.width), u32(kms.height), pitch) or {
+			kms.rm_fb(fb0)
+			bo0.unref()
+			bo1.unref()
+			set_egl_error(egl_bad_alloc)
+			return unsafe { nil }
+		}
+		surface := &Surface{
+			display:   g_display
+			width:     kms.width
+			height:    kms.height
+			pitch:     pitch
+			is_bgra:   true
+			is_window: true
+			buffers:   [bo0, bo1]!
+			fb_ids:    [fb0, fb1]!
+			back_idx:  0
+			kms:       kms
+		}
+		return voidptr(surface)
 	}
-	pitch := ((u32(kms.width) * 4 + 63) / 64) * 64
-	size := u64(pitch) * u64(kms.height)
-	bo0 := g_display.mgr.alloc('egl window 0', size, 4096) or {
-		set_egl_error(egl_bad_alloc)
-		return unsafe { nil }
+	// X11 Window surface: probe geometry via lazy libX11.
+	if g_display.x11_display != unsafe { nil } && win != unsafe { nil } {
+		mut xw := i32(0)
+		mut xh := i32(0)
+		x11_win := C.mv_x11_win_create(g_display.x11_display, usize(win), &xw, &xh)
+		if x11_win != unsafe { nil } && xw > 0 && xh > 0 {
+			pitch := ((u32(xw) * 4 + 63) / 64) * 64
+			size := u64(pitch) * u64(xh)
+			bo := g_display.mgr.alloc('egl x11 window', size, 4096) or {
+				C.mv_x11_win_destroy(x11_win)
+				set_egl_error(egl_bad_alloc)
+				return unsafe { nil }
+			}
+			surface := &Surface{
+				display: g_display
+				width:   int(xw)
+				height:  int(xh)
+				pitch:   pitch
+				is_bgra: true
+				buffer:  bo
+				x11_win: x11_win
+			}
+			return voidptr(surface)
+		}
 	}
-	bo1 := g_display.mgr.alloc('egl window 1', size, 4096) or {
-		bo0.unref()
-		set_egl_error(egl_bad_alloc)
-		return unsafe { nil }
-	}
-	fb0 := kms.add_fb2(&bo0, u32(kms.width), u32(kms.height), pitch) or {
-		bo0.unref()
-		bo1.unref()
-		set_egl_error(egl_bad_alloc)
-		return unsafe { nil }
-	}
-	fb1 := kms.add_fb2(&bo1, u32(kms.width), u32(kms.height), pitch) or {
-		kms.rm_fb(fb0)
-		bo0.unref()
-		bo1.unref()
-		set_egl_error(egl_bad_alloc)
-		return unsafe { nil }
-	}
-	surface := &Surface{
-		display:   g_display
-		width:     kms.width
-		height:    kms.height
-		pitch:     pitch
-		is_bgra:   true
-		is_window: true
-		buffers:   [bo0, bo1]!
-		fb_ids:    [fb0, fb1]!
-		back_idx:  0
-		kms:       kms
-	}
-	return voidptr(surface)
+	set_egl_error(egl_bad_native_window)
+	return unsafe { nil }
 }
 
 fn current_surface(s voidptr) bool {
@@ -570,6 +679,15 @@ pub fn mv_egl_destroy_surface(dpy voidptr, surface voidptr) u32 {
 		return egl_true
 	}
 	wait_surface(s) or {}
+	if s.has_depth {
+		s.depth_bo.wait(gl_wait_timeout_ns) or {}
+		s.depth_bo.unref()
+		s.has_depth = false
+	}
+	if s.x11_win != unsafe { nil } {
+		C.mv_x11_win_destroy(s.x11_win)
+		s.x11_win = unsafe { nil }
+	}
 	s.buffer.unref()
 	return egl_true
 }
@@ -653,7 +771,28 @@ pub fn mv_egl_query_surface(dpy voidptr, surface voidptr, attribute i32, value &
 		set_egl_error(egl_bad_surface)
 		return egl_false
 	}
-	s := &Surface(surface)
+	mut s := &Surface(surface)
+	if s.x11_win != unsafe { nil } && (attribute == egl_width || attribute == egl_height) {
+		mut nw := i32(s.width)
+		mut nh := i32(s.height)
+		C.mv_x11_win_query_size(s.x11_win, &nw, &nh)
+		if nw > 0 && nh > 0 && (int(nw) != s.width || int(nh) != s.height) {
+			wait_surface(s) or {}
+			s.buffer.unref()
+			pitch := ((u32(nw) * 4 + 63) / 64) * 64
+			if bo := g_display.mgr.alloc('egl x11 window', u64(pitch) * u64(nh), 4096) {
+				s.buffer = bo
+				s.width = int(nw)
+				s.height = int(nh)
+				s.pitch = pitch
+			}
+			if s.has_depth {
+				s.depth_bo.wait(gl_wait_timeout_ns) or {}
+				s.depth_bo.unref()
+				s.has_depth = false
+			}
+		}
+	}
 	unsafe {
 		*value = match attribute {
 			egl_width { i32(s.width) }
@@ -691,6 +830,34 @@ pub fn mv_egl_swap_buffers(dpy voidptr, surface voidptr) u32 {
 			return egl_false
 		}
 		s.back_idx = 1 - idx
+	} else if s.x11_win != unsafe { nil } {
+		// Resize backing BO if window was resized since last frame.
+		mut nw := i32(s.width)
+		mut nh := i32(s.height)
+		C.mv_x11_win_query_size(s.x11_win, &nw, &nh)
+		s.buffer.wait(gl_wait_timeout_ns) or {
+			set_egl_error(egl_bad_surface)
+			return egl_false
+		}
+		if mapped := s.buffer.map(false) {
+			C.mv_x11_win_present(s.x11_win, mapped, i32(s.width), i32(s.height), s.pitch)
+			s.buffer.unmap() or {}
+		}
+		if nw > 0 && nh > 0 && (int(nw) != s.width || int(nh) != s.height) {
+			s.buffer.unref()
+			pitch := ((u32(nw) * 4 + 63) / 64) * 64
+			if bo := g_display.mgr.alloc('egl x11 window', u64(pitch) * u64(nh), 4096) {
+				s.buffer = bo
+				s.width = int(nw)
+				s.height = int(nh)
+				s.pitch = pitch
+			}
+			if s.has_depth {
+				s.depth_bo.wait(gl_wait_timeout_ns) or {}
+				s.depth_bo.unref()
+				s.has_depth = false
+			}
+		}
 	}
 	return egl_true
 }
