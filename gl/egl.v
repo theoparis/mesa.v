@@ -278,7 +278,7 @@ fn display_ready(dpy voidptr) bool {
 	return true
 }
 
-const egl_extensions_client = c'EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_MESA_platform_surfaceless'
+const egl_extensions_client = c'EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_MESA_platform_surfaceless'
 const egl_extensions_display = c'EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers EGL_MESA_image_dma_buf_export'
 
 @[export: 'eglQueryString']
