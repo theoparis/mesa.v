@@ -174,7 +174,6 @@ pub fn mv_gl_clear_bufferfi(buffer u32, drawbuffer i32, depth f32, stencil i32) 
 	mv_gl_clear(gl_depth_buffer_bit)
 }
 
-
 @[export: 'glGenSamplers']
 pub fn mv_gl_gen_samplers(n i32, samplers &u32) {
 	mut ctx := current_gl_context()

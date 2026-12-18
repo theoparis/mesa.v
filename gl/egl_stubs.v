@@ -311,16 +311,6 @@ pub fn mv_egl_stub_query_display_attrib_nv(p0 voidptr, p1 i32, p2 u32) u32 {
 	return u32(0)
 }
 
-@[export: 'eglQueryDmaBufFormatsEXT']
-pub fn mv_egl_stub_query_dma_buf_formats_ext(p0 voidptr, p1 i32, p2 i32, p3 i32) u32 {
-	return u32(0)
-}
-
-@[export: 'eglQueryDmaBufModifiersEXT']
-pub fn mv_egl_stub_query_dma_buf_modifiers_ext(p0 voidptr, p1 i32, p2 i32, p3 u64, p4 u32, p5 i32) u32 {
-	return u32(0)
-}
-
 @[export: 'eglQueryNativeDisplayNV']
 pub fn mv_egl_stub_query_native_display_nv(p0 voidptr, p1 u32) u32 {
 	return u32(0)
@@ -505,11 +495,6 @@ pub fn mv_egl_stub_swap_buffers_region_nok(p0 voidptr, p1 voidptr, p2 i32, p3 i3
 
 @[export: 'eglSwapBuffersRegion2NOK']
 pub fn mv_egl_stub_swap_buffers_region2_nok(p0 voidptr, p1 voidptr, p2 i32, p3 i32) u32 {
-	return u32(0)
-}
-
-@[export: 'eglSwapInterval']
-pub fn mv_egl_stub_swap_interval(p0 voidptr, p1 i32) u32 {
 	return u32(0)
 }
 

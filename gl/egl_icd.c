@@ -30,7 +30,7 @@ static void *mesa_v_handle(void) {
 	static int tried;
 	if (h == NULL && !tried) {
 		tried = 1;
-		h = dlopen("/usr/lib/libmesa_v.so.0", RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
+		h = dlopen("$ORIGIN/libmesa_v.so.0", RTLD_NOW | RTLD_GLOBAL | RTLD_NODELETE);
 	}
 	return h;
 }
@@ -83,7 +83,9 @@ static const char *icd_get_vendor_string(int name) {
 }
 
 static EGLBoolean icd_get_supports_api(EGLenum api) {
-	return api == EGL_OPENGL_API;
+	// The Gen9 GL also serves ES2/ES3-style requests; wlroots and other
+	// GLES consumers bind EGL_OPENGL_ES_API before creating a context.
+	return api == EGL_OPENGL_API || api == EGL_OPENGL_ES_API;
 }
 
 

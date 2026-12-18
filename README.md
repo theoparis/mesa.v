@@ -99,6 +99,22 @@ contexts, surfaceless makecurrent and GL entry-point lookup all go through
 the vendor boundary. GLX vendor dispatch is not provided yet; the X server
 still needs a GLX provider (swrast DRI driver) for the GLX extension.
 
+## Surfaceless Piglit
+
+From the mesa-v checkout, after `make lib`, run the local driver without
+installing it:
+
+```sh
+export LD_LIBRARY_PATH="$PWD/build/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PIGLIT_PLATFORM=surfaceless_egl PIGLIT_NO_WINDOW=1
+../piglit/build/bin/vbo -auto
+../piglit/build/bin/drawoverhead -auto -test 1 -duration 1
+```
+
+`PIGLIT_NO_WINDOW=1` makes Piglit call the benchmark directly. Otherwise
+its surfaceless event loop returns without running the benchmark and the
+winsys framework aborts.
+
 ## Run on the i915 host
 
 ```sh

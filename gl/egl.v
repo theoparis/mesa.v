@@ -2,6 +2,7 @@ module gl
 
 import drm
 import intel.gen9
+import time
 
 #flag -ldl
 #include <dlfcn.h>
@@ -57,6 +58,9 @@ const egl_pbuffer_bit = i32(0x0001)
 const egl_pixmap_bit = i32(0x0002)
 const egl_window_bit = i32(0x0004)
 const egl_opengl_bit = i32(0x0008)
+const egl_opengl_es2_bit = i32(0x0004)
+const egl_opengl_es3_bit = i32(0x0040)
+const egl_opengl_es_api = u32(0x30a0)
 
 const egl_opengl_api = u32(0x30a2)
 const egl_vendor = i32(0x3053)
@@ -246,7 +250,10 @@ pub fn mv_egl_terminate(dpy voidptr) u32 {
 
 @[export: 'eglBindAPI']
 pub fn mv_egl_bind_api(api u32) u32 {
-	if api != egl_opengl_api {
+	// The same Gen9 GL supports ES2/ES3-style API requests; the ES-specific
+	// differences are reported through eglQueryString(EGL_CLIENT_APIS) and
+	// eglQueryContext.
+	if api != egl_opengl_api && api != egl_opengl_es_api {
 		set_egl_error(egl_bad_parameter)
 		return egl_false
 	}
@@ -272,7 +279,7 @@ fn display_ready(dpy voidptr) bool {
 }
 
 const egl_extensions_client = c'EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_MESA_platform_surfaceless'
-const egl_extensions_display = c'EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import EGL_MESA_image_dma_buf_export'
+const egl_extensions_display = c'EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_platform_base EGL_MESA_platform_gbm EGL_EXT_platform_gbm EGL_KHR_platform_x11 EGL_EXT_platform_x11 EGL_KHR_image_base EGL_KHR_image EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers EGL_MESA_image_dma_buf_export'
 
 @[export: 'eglQueryString']
 pub fn mv_egl_query_string(dpy voidptr, name i32) &char {
@@ -288,7 +295,7 @@ pub fn mv_egl_query_string(dpy voidptr, name i32) &char {
 		egl_vendor { c'mesa-v' }
 		egl_version { c'1.4 mesa-v' }
 		egl_extensions { egl_extensions_display }
-		egl_client_apis { c'OpenGL' }
+		egl_client_apis { c'OpenGL OpenGL_ES' }
 		else {
 			set_egl_error(egl_bad_parameter)
 			unsafe { &char(nil) }
@@ -339,7 +346,7 @@ fn config_matches(attrib_list &i32) !bool {
 				}
 			}
 			egl_renderable_type {
-				if val != 0 && (val & egl_opengl_bit) == 0 {
+				if val != 0 && (val & (egl_opengl_bit | egl_opengl_es2_bit | egl_opengl_es3_bit)) == 0 {
 					return false
 				}
 			}
@@ -428,7 +435,9 @@ pub fn mv_egl_get_config_attrib(dpy voidptr, config voidptr, attribute i32, valu
 		egl_stencil_size { v = 8 }
 		egl_sample_buffers, egl_samples { v = 0 }
 		egl_surface_type { v = egl_pbuffer_bit | egl_window_bit }
-		egl_renderable_type, egl_conformant { v = egl_opengl_bit }
+		egl_renderable_type, egl_conformant {
+			v = egl_opengl_bit | egl_opengl_es2_bit | egl_opengl_es3_bit
+		}
 		egl_config_caveat, egl_transparent_type { v = egl_none }
 		egl_native_renderable { v = i32(egl_true) }
 		egl_native_visual_type { v = 4 } // TrueColor
@@ -462,7 +471,7 @@ pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr,
 		set_egl_error(egl_bad_match)
 		return unsafe { nil }
 	}
-	if g_client_api != egl_opengl_api {
+	if g_client_api != egl_opengl_api && g_client_api != egl_opengl_es_api {
 		set_egl_error(egl_bad_match)
 		return unsafe { nil }
 	}
@@ -470,6 +479,10 @@ pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr,
 		set_egl_error(egl_bad_context)
 		return unsafe { nil }
 	}
+	mut major := i32(1)
+	mut minor := i32(0)
+	mut profile := i32(1)
+	mut flags := i32(0)
 	if attrib_list != unsafe { nil } {
 		mut i := 0
 		for {
@@ -479,21 +492,22 @@ pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr,
 			}
 			val := unsafe { attrib_list[i + 1] }
 			match attr {
-				egl_context_client_version, egl_context_major_version {
+				egl_context_major_version {
+					major = val
 					if val < 1 || val > 4 {
 						set_egl_error(egl_bad_match)
 						return unsafe { nil }
 					}
 				}
 				egl_context_minor_version {
+					minor = val
 					if val < 0 || val > 6 {
 						set_egl_error(egl_bad_match)
 						return unsafe { nil }
 					}
 				}
-				egl_context_opengl_profile_mask, egl_context_flags_khr {
-					// Accept core/compatibility profile requests.
-				}
+				egl_context_opengl_profile_mask { profile = val }
+				egl_context_flags_khr { flags = val }
 				else {
 					set_egl_error(egl_bad_attribute)
 					return unsafe { nil }
@@ -502,7 +516,25 @@ pub fn mv_egl_create_context(dpy voidptr, config voidptr, share_context voidptr,
 			i += 2
 		}
 	}
+	if flags & ~i32(7) != 0 {
+		set_egl_error(egl_bad_attribute)
+		return unsafe { nil }
+	}
+	// Robust access is not supported. Forward compatibility starts at GL 3.0.
+	if flags & 4 != 0 || (flags & 2 != 0 && major < 3) {
+		set_egl_error(egl_bad_match)
+		return unsafe { nil }
+	}
+	if major < 3 || (major == 3 && minor < 2) {
+		profile = 2
+	} else if profile != 1 && profile != 2 {
+		set_egl_error(egl_bad_match)
+		return unsafe { nil }
+	}
 	mut ctx := new_gl_context()
+	ctx.gl_profile_mask = profile
+	// EGL and GL assign opposite bit positions to debug and forward-compatible.
+	ctx.gl_context_flags = ((flags & 1) << 1) | ((flags & 2) >> 1)
 	return voidptr(ctx)
 }
 
@@ -818,6 +850,25 @@ pub fn mv_egl_query_surface(dpy voidptr, surface voidptr, attribute i32, value &
 	return egl_true
 }
 
+@[export: 'eglSwapInterval']
+pub fn mv_egl_swap_interval(dpy voidptr, interval i32) u32 {
+	if !display_ready(dpy) {
+		return egl_false
+	}
+	if interval < 0 {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	g_display.swap_interval = int(interval)
+	return egl_true
+}
+
+fn vblank_wait(fd int) {
+	if drm.wait_vblank(fd) != 0 {
+		time.sleep(8 * time.millisecond)
+	}
+}
+
 @[export: 'eglSwapBuffers']
 pub fn mv_egl_swap_buffers(dpy voidptr, surface voidptr) u32 {
 	if !display_ready(dpy) {
@@ -828,6 +879,10 @@ pub fn mv_egl_swap_buffers(dpy voidptr, surface voidptr) u32 {
 		return egl_false
 	}
 	gen9.flush_render_batch() or {}
+	wait_for_vblank := g_display.swap_interval > 0 && g_display.fd >= 0
+	if wait_for_vblank && g_display.kms != unsafe { nil } {
+		vblank_wait(g_display.fd)
+	}
 	mut s := &Surface(surface)
 	if s.is_window && s.kms != unsafe { nil } {
 		idx := s.back_idx

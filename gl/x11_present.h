@@ -2,6 +2,8 @@
 #define MV_X11_PRESENT_H
 
 #include <stdint.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 
 int32_t mv_x11_default_visual_id(void *x_dpy);
 void *mv_x11_win_create(void *x_dpy, unsigned long win, int32_t *out_w, int32_t *out_h);

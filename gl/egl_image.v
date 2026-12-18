@@ -62,6 +62,16 @@ const drm_fourcc_argb8888 = u32(0x34325241) // 'AR24'
 const drm_fourcc_xbgr8888 = u32(0x34324258) // 'XB24'
 const drm_fourcc_abgr8888 = u32(0x34324241) // 'AB24'
 const drm_fourcc_r8 = u32(0x20203852) // 'R8  '
+const drm_fourcc_rgbx8888 = u32(0x34325852) // 'RX24'
+const drm_fourcc_bgrx8888 = u32(0x34325842) // 'BX24'
+const drm_fourcc_rgba8888 = u32(0x34324152) // 'RA24'
+const drm_fourcc_bgra8888 = u32(0x34324142) // 'BA24'
+
+// Formats a single-plane, linear EGLImage can store and sample. Keep this in
+// sync with fourcc_to_hw.
+const egl_dma_buf_formats = [i32(drm_fourcc_argb8888), drm_fourcc_xrgb8888, drm_fourcc_abgr8888,
+	drm_fourcc_xbgr8888, drm_fourcc_rgba8888, drm_fourcc_rgbx8888, drm_fourcc_bgra8888,
+	drm_fourcc_bgrx8888, drm_fourcc_r8]
 
 @[heap]
 struct EglImage {
@@ -89,6 +99,12 @@ fn fourcc_to_hw(fourcc u32) ?(u32, u32, u32, bool) {
 		}
 		drm_fourcc_abgr8888, drm_fourcc_xbgr8888 {
 			u32(4), gen9.surface_format_rgba8, gen9.scs_rgba, false
+		}
+		drm_fourcc_rgba8888, drm_fourcc_rgbx8888 {
+			u32(4), gen9.surface_format_rgba8, gen9.scs_rgba, false
+		}
+		drm_fourcc_bgra8888, drm_fourcc_bgrx8888 {
+			u32(4), gen9.surface_format_bgra8, gen9.scs_rgba, true
 		}
 		drm_fourcc_r8 {
 			u32(1), gen9.surface_format_r8, gen9.scs_red_only, false
@@ -336,6 +352,56 @@ pub fn mv_egl_destroy_image_khr(dpy voidptr, image voidptr) u32 {
 @[export: 'eglDestroyImage']
 pub fn mv_egl_destroy_image(dpy voidptr, image voidptr) u32 {
 	return mv_egl_destroy_image_khr(dpy, image)
+}
+
+// EGL_EXT_image_dma_buf_import_modifiers
+@[export: 'eglQueryDmaBufFormatsEXT']
+pub fn mv_egl_query_dma_buf_formats_ext(dpy voidptr, max_formats i32, formats &i32, num_formats &i32) u32 {
+	if !display_ready(dpy) || num_formats == unsafe { nil } {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	if max_formats < 0 || (max_formats > 0 && formats == unsafe { nil }) {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	n := if max_formats < egl_dma_buf_formats.len { max_formats } else { egl_dma_buf_formats.len }
+	for i in 0 .. n {
+		unsafe { formats[i] = egl_dma_buf_formats[i] }
+	}
+	unsafe { *num_formats = i32(egl_dma_buf_formats.len) }
+	return egl_true
+}
+
+// All supported formats are backed by plain, single-plane allocations, so the
+// only modifiers are LINEAR and the driver-chosen IMPLICIT one. Both are
+// renderable, so external_only stays false.
+@[export: 'eglQueryDmaBufModifiersEXT']
+pub fn mv_egl_query_dma_buf_modifiers_ext(dpy voidptr, format i32, max_modifiers i32, modifiers &u64, external_only &u32, num_modifiers &i32) u32 {
+	if !display_ready(dpy) || num_modifiers == unsafe { nil } {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	no_modifiers := modifiers == unsafe { nil }
+	no_external := external_only == unsafe { nil }
+	if max_modifiers < 0 || (max_modifiers > 0 && (no_modifiers || no_external)) {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	if format !in egl_dma_buf_formats {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	all := [u64(0), u64(0x00ffffffffffffff)]
+	n := if max_modifiers < all.len { max_modifiers } else { all.len }
+	for i in 0 .. n {
+		unsafe {
+			modifiers[i] = all[i]
+			external_only[i] = 0
+		}
+	}
+	unsafe { *num_modifiers = i32(all.len) }
+	return egl_true
 }
 
 // EGL_MESA_image_dma_buf_export

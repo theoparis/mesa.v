@@ -1,9 +1,12 @@
 module gl
 
+import math
+
 // Vertex Buffer Objects (VBO/EBO/PBO), Vertex Array Objects (VAO),
 // generic vertex attributes, and indexed/instanced draw paths for GL 2.1+.
 
 const gl_array_buffer = u32(0x8892)
+const gl_uniform_buffer = u32(0x8a11)
 const gl_element_array_buffer = u32(0x8893)
 const gl_pixel_pack_buffer = u32(0x88eb)
 const gl_pixel_unpack_buffer = u32(0x88ec)
@@ -44,6 +47,7 @@ fn current_vao(ctx &Context) &VertexArrayObject {
 fn bound_buffer_for_target(ctx &Context, target u32) ?u32 {
 	return match target {
 		gl_array_buffer { ctx.bound_array_buf }
+		gl_uniform_buffer { ctx.bound_uniform_buf }
 		gl_element_array_buffer {
 			vao := current_vao(ctx)
 			if vao.ebo_id != 0 { vao.ebo_id } else { ctx.bound_element_buf }
@@ -101,7 +105,17 @@ pub fn mv_gl_delete_buffers(n i32, buffers &u32) {
 		if ctx.bound_pixel_unpack == id {
 			ctx.bound_pixel_unpack = 0
 		}
-		ctx.buffers.delete(id)
+		if ctx.bound_uniform_buf == id {
+			ctx.bound_uniform_buf = 0
+		}
+		if buf := ctx.buffers[id] {
+			ctx.buffers.delete(id)
+			// VAOs store names, not pointers to these CPU-side objects.
+			unsafe {
+				buf.data.free()
+				free(buf)
+			}
+		}
 	}
 }
 
@@ -117,6 +131,9 @@ pub fn mv_gl_bind_buffer(target u32, buffer u32) {
 	match target {
 		gl_array_buffer {
 			ctx.bound_array_buf = buffer
+		}
+		gl_uniform_buffer {
+			ctx.bound_uniform_buf = buffer
 		}
 		gl_element_array_buffer {
 			ctx.bound_element_buf = buffer
@@ -155,7 +172,15 @@ pub fn mv_gl_buffer_data(target u32, size isize, data voidptr, usage u32) {
 		return
 	}
 	mut buf := ensure_buffer(mut ctx, id)
-	buf.data = []u8{len: int(size)}
+	if size > 0x7fffffff {
+		set_gl_error(gl_out_of_memory)
+		return
+	}
+	// Draws copy vertex data into the batch before returning. The CPU store
+	// can therefore be reused even when the previous draw is still in flight.
+	if buf.data.len != int(size) {
+		buf.data = []u8{len: int(size)}
+	}
 	if data != unsafe { nil } && size > 0 {
 		unsafe {
 			C.memcpy(buf.data.data, data, u64(size))
@@ -271,6 +296,42 @@ pub fn mv_gl_unmap_buffer(target u32) u8 {
 	mut buf := ensure_buffer(mut ctx, id)
 	buf.mapped = false
 	return 1
+}
+
+// Legacy GL clients also resolve these names directly through GLVND.
+@[export: 'glGenBuffersARB']
+pub fn mv_gl_gen_buffers_arb(n i32, buffers &u32) {
+	mv_gl_gen_buffers(n, buffers)
+}
+
+@[export: 'glDeleteBuffersARB']
+pub fn mv_gl_delete_buffers_arb(n i32, buffers &u32) {
+	mv_gl_delete_buffers(n, buffers)
+}
+
+@[export: 'glBindBufferARB']
+pub fn mv_gl_bind_buffer_arb(target u32, buffer u32) {
+	mv_gl_bind_buffer(target, buffer)
+}
+
+@[export: 'glBufferDataARB']
+pub fn mv_gl_buffer_data_arb(target u32, size isize, data voidptr, usage u32) {
+	mv_gl_buffer_data(target, size, data, usage)
+}
+
+@[export: 'glBufferSubDataARB']
+pub fn mv_gl_buffer_sub_data_arb(target u32, offset isize, size isize, data voidptr) {
+	mv_gl_buffer_sub_data(target, offset, size, data)
+}
+
+@[export: 'glMapBufferARB']
+pub fn mv_gl_map_buffer_arb(target u32, access u32) voidptr {
+	return mv_gl_map_buffer(target, access)
+}
+
+@[export: 'glUnmapBufferARB']
+pub fn mv_gl_unmap_buffer_arb(target u32) u8 {
+	return mv_gl_unmap_buffer(target)
 }
 
 // Vertex Array Objects (GL_ARB_vertex_array_object)
@@ -396,87 +457,129 @@ fn attrib_elem_size(typ u32) int {
 	}
 }
 
-fn read_attrib_f32(ctx &Context, a VertexAttribState, idx int) [4]f32 {
-	mut out := [f32(0), 0, 0, 1]!
-	mut base := voidptr(unsafe { nil })
+// Normalized integer attribute conversion (e.g. sokol's .ubyte4n): map the
+// full integer range onto [0,1] (unsigned) or [-1,1] (signed).
+fn norm_value(raw f32, typ u32) f32 {
+	return match typ {
+		gl_unsigned_byte { raw / 255.0 }
+		gl_byte { math.max(f32(-1.0), raw / 127.0) }
+		gl_unsigned_short { raw / 65535.0 }
+		gl_short { math.max(f32(-1.0), raw / 32767.0) }
+		gl_unsigned_int { raw / 4294967295.0 }
+		gl_int { math.max(f32(-1.0), raw / 2147483647.0) }
+		else { raw }
+	}
+}
+
+// Resolve an attribute's base address once per draw (a V map lookup per
+// attribute per vertex dominates otherwise). Returns nil if unreadable.
+fn resolve_attrib_base(ctx &Context, a &VertexAttribState) voidptr {
 	if a.vbo_id != 0 {
-		buf := ctx.buffers[a.vbo_id] or { return out }
+		buf := ctx.buffers[a.vbo_id] or { return unsafe { nil } }
 		if buf.data.len == 0 {
-			return out
+			return unsafe { nil }
 		}
 		off := usize(a.ptr)
 		if off >= usize(buf.data.len) {
-			return out
+			return unsafe { nil }
 		}
-		base = unsafe { voidptr(&u8(buf.data.data) + off) }
-	} else {
-		base = a.ptr
+		return unsafe { voidptr(&u8(buf.data.data) + off) }
 	}
+	return a.ptr
+}
+
+fn read_attrib_f32(ctx &Context, a &VertexAttribState, idx int) [4]f32 {
+	return read_attrib_from(resolve_attrib_base(ctx, a), a, idx)
+}
+
+fn read_attrib_from(base voidptr, a &VertexAttribState, idx int) [4]f32 {
+	mut out := [f32(0), 0, 0, 1]!
 	if base == unsafe { nil } {
+		return out
+	}
+	// Fast path: 4-component float (the common case: packed pos/uv/normal
+	// vec4 attributes), read as one 16-byte load.
+	if a.typ == gl_float && a.size == 4 {
+		stride := if a.stride > 0 { int(a.stride) } else { 16 }
+		p := unsafe { &f32(voidptr(&u8(base) + idx * stride)) }
+		unsafe {
+			return [p[0], p[1], p[2], p[3]]!
+		}
+	}
+	if a.typ == gl_float {
+		stride := if a.stride > 0 { int(a.stride) } else { int(a.size) * 4 }
+		p := unsafe { &f32(voidptr(&u8(base) + idx * stride)) }
+		n := int(a.size)
+		unsafe {
+			out[0] = p[0]
+			if n > 1 {
+				out[1] = p[1]
+			}
+			if n > 2 {
+				out[2] = p[2]
+			}
+		}
 		return out
 	}
 	esize := attrib_elem_size(a.typ)
 	stride := if a.stride > 0 { int(a.stride) } else { int(a.size) * esize }
 	p := unsafe { &u8(base) + idx * stride }
-	for c in 0 .. int(a.size) {
-		unsafe {
-			cp := p + c * esize
-			out[c] = match a.typ {
-				gl_float {
-					*(&f32(cp))
-				}
-				gl_short {
-					v := f32(*(&i16(cp)))
-					if a.normalized { v / 32767.0 } else { v }
-				}
-				gl_unsigned_short {
-					v := f32(*(&u16(cp)))
-					if a.normalized { v / 65535.0 } else { v }
-				}
-				gl_byte {
-					v := f32(*(&i8(cp)))
-					if a.normalized { v / 127.0 } else { v }
-				}
-				gl_unsigned_byte {
-					v := f32(*cp)
-					if a.normalized { v / 255.0 } else { v }
-				}
-				gl_int {
-					f32(*(&i32(cp)))
-				}
-				gl_unsigned_int {
-					f32(*(&u32(cp)))
-				}
-				else {
-					f32(0)
+	n := int(a.size)
+	match a.typ {
+		gl_unsigned_byte {
+			unsafe {
+				for c in 0 .. n {
+					v := f32(p[c])
+					out[c] = if a.normalized { v / 255.0 } else { v }
 				}
 			}
 		}
+		gl_byte {
+			unsafe {
+				for c in 0 .. n {
+					v := f32(*(&i8(p + c)))
+					out[c] = if a.normalized { math.max(f32(-1.0), v / 127.0) } else { v }
+				}
+			}
+		}
+		gl_short {
+			unsafe {
+				for c in 0 .. n {
+					v := f32(*(&i16(p + c * 2)))
+					out[c] = if a.normalized { math.max(f32(-1.0), v / 32767.0) } else { v }
+				}
+			}
+		}
+		gl_unsigned_short {
+			unsafe {
+				for c in 0 .. n {
+					v := f32(*(&u16(p + c * 2)))
+					out[c] = if a.normalized { v / 65535.0 } else { v }
+				}
+			}
+		}
+		gl_int {
+			unsafe {
+				for c in 0 .. n {
+					out[c] = f32(*(&i32(p + c * 4)))
+				}
+			}
+		}
+		gl_unsigned_int {
+			unsafe {
+				for c in 0 .. n {
+					out[c] = f32(*(&u32(p + c * 4)))
+				}
+			}
+		}
+		else {}
 	}
 	return out
 }
 
 // Convert any supported primitive topology into a flat GL_TRIANGLES vertex list.
-fn expand_topology_to_triangles(mode u32, raw []GlVertex) []GlVertex {
+fn expand_topology_to_triangles(mode u32, raw &[]GlVertex) []GlVertex {
 	match mode {
-		gl_triangles {
-			n := (raw.len / 3) * 3
-			return raw[..n]
-		}
-		gl_quads {
-			quads := raw.len / 4
-			mut out := []GlVertex{cap: quads * 6}
-			for q in 0 .. quads {
-				b := q * 4
-				out << raw[b + 0]
-				out << raw[b + 1]
-				out << raw[b + 2]
-				out << raw[b + 0]
-				out << raw[b + 2]
-				out << raw[b + 3]
-			}
-			return out
-		}
 		gl_triangle_strip {
 			if raw.len < 3 {
 				return []GlVertex{}
@@ -513,159 +616,229 @@ fn expand_topology_to_triangles(mode u32, raw []GlVertex) []GlVertex {
 	}
 }
 
-fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
+// Per-draw snapshot of everything read_program_vertex needs. Resolving the
+// program's attribute slots (string map lookups) and uniform values once per
+// draw instead of once per vertex is the difference between 1.5 fps and a
+// usable frame rate under sokol_gfx workloads.
+struct DrawProgramState {
+mut:
+	has_prog        bool
+	pos_slot        int
+	src_slot        int
+	mask_slot       int
+	layer_slot      int
+	col_slot        int
+	has_fg          bool
+	fg              [4]f32
+	atlas_inv       f32 = 1.0
+	has_fill_inv    bool
+	fill_offset     [2]f32
+	fill_inv        [2]f32
+	has_texel_scale bool
+	texel_scale     [2]f32
+	has_u_size      bool
+	u_size          [2]f32
+	has_offset      bool
+	offset          [3]f32
+	has_mvp         bool
+	mvp             [16]f32
+	has_v_matrix    bool
+	v_matrix        [4]f32
+	// Pre-resolved attribute base addresses (indexed by attribute slot).
+	bases [16]voidptr
+}
+
+fn resolve_draw_program(ctx &Context, vao &VertexArrayObject) DrawProgramState {
+	mut ds := DrawProgramState{
+		pos_slot:   0
+		src_slot:   1
+		mask_slot:  -1
+		layer_slot: -1
+		col_slot:   3
+	}
+	prog := ctx.programs[ctx.current_program] or { return ds }
+	ds.has_prog = true
+	if p := prog.attrib_locs['primitive'] {
+		ds.pos_slot = int(p)
+	} else if p := prog.attrib_locs['position'] {
+		ds.pos_slot = int(p)
+	} else if p := prog.attrib_locs['v_position'] {
+		ds.pos_slot = int(p)
+	}
+	if s := prog.attrib_locs['v_texcoord0'] {
+		ds.src_slot = int(s)
+	} else if s := prog.attrib_locs['v_texcoord'] {
+		ds.src_slot = int(s)
+	} else if s := prog.attrib_locs['source'] {
+		ds.src_slot = int(s)
+	}
+	if prog.uses_mask {
+		ds.mask_slot = int(prog.attrib_locs['v_texcoord1'] or { u32(2) })
+	}
+	if prog.array_sampler.len != 0 {
+		ds.layer_slot = 2
+		if l := prog.attrib_locs['a_layer'] {
+			ds.layer_slot = int(l)
+		} else if l := prog.attrib_locs['layer'] {
+			ds.layer_slot = int(l)
+		}
+	}
+	for cname in ['a_color', 'color', 'col', 'v_color', 'vertex_color', 'a_col'] {
+		if c := prog.attrib_locs[cname] {
+			ds.col_slot = int(c)
+			break
+		}
+	}
+	for slot in [ds.pos_slot, ds.src_slot, ds.mask_slot, ds.layer_slot, ds.col_slot] {
+		if slot >= 0 && slot < 16 && vao.attribs[slot].enabled {
+			ds.bases[slot] = resolve_attrib_base(ctx, vao.attribs[slot])
+		}
+	}
+	if prog.atlas_dim_inv != 1.0 {
+		ds.atlas_inv = prog.atlas_dim_inv
+	}
+	if prog.solid_fg_loc > 0 {
+		if u := prog.uniforms[prog.solid_fg_loc] {
+			ds.has_fg = true
+			ds.fg = [u.fvals[0], u.fvals[1], u.fvals[2], u.fvals[3]]!
+		}
+	}
+	if prog.fill_size_inv_loc > 0 {
+		if us := prog.uniforms[prog.fill_size_inv_loc] {
+			ds.has_fill_inv = true
+			ds.fill_inv = [us.fvals[0], us.fvals[1]]!
+			if prog.fill_offset_loc > 0 {
+				if uo := prog.uniforms[prog.fill_offset_loc] {
+					ds.fill_offset = [uo.fvals[0], uo.fvals[1]]!
+				}
+			}
+		}
+	}
+	// Only the legacy glamor path uses the texel-space fallback. Array
+	// shaders already supply normalized UVs within the selected layer.
+	if prog.v_matrix_loc > 0 && prog.array_sampler.len == 0 {
+		mut unit := 0
+		if su := prog.uniforms[prog.sampler_loc] {
+			if su.ivals[0] >= 0 && su.ivals[0] < 16 {
+				unit = int(su.ivals[0])
+			}
+		}
+		if tx := ctx.textures[ctx.bound_textures_2d[unit]] {
+			if tx.width > 1 && tx.height > 1 {
+				ds.has_texel_scale = true
+				ds.texel_scale = [1.0 / f32(tx.width), 1.0 / f32(tx.height)]!
+			}
+		}
+	}
+	if prog.u_size_loc > 0 {
+		if us := prog.uniforms[prog.u_size_loc] {
+			if us.count == 2 && us.fvals[0] > 0 && us.fvals[1] > 0 {
+				ds.has_u_size = true
+				ds.u_size = [us.fvals[0], us.fvals[1]]!
+			}
+		}
+	}
+	if prog.offset_loc > 0 {
+		if uo := prog.uniforms[prog.offset_loc] {
+			ds.has_offset = true
+			ds.offset = [uo.fvals[0], uo.fvals[1], uo.fvals[2]]!
+		}
+	}
+	if prog.vp_matrix_loc > 0 {
+		if um := prog.uniforms[prog.vp_matrix_loc] {
+			if um.count == 16 {
+				ds.has_mvp = true
+				for i in 0 .. 16 {
+					ds.mvp[i] = um.fvals[i]
+				}
+			}
+		}
+	}
+	if prog.v_matrix_loc > 0 {
+		if u := prog.uniforms[prog.v_matrix_loc] {
+			if u.count == 4 {
+				ds.has_v_matrix = true
+				ds.v_matrix = [u.fvals[0], u.fvals[1], u.fvals[2], u.fvals[3]]!
+			}
+		}
+	}
+	return ds
+}
+
+// Keep the draw snapshot on the stack. Taking its address here causes V
+// to heap-promote the caller's local on every draw with -gc none.
+@[inline]
+fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int, ds DrawProgramState) GlVertex {
 	mut pos := [f32(0), 0, 0, 1]!
 	mut col := [f32(1), 1, 1, 1]!
 	mut uv := [f32(0), 0]!
 	mut uv2 := [f32(0), 0]!
-	// Attribute 0 is position (glamor binds GLAMOR_VERTEX_POS = 0,
-	// GLAMOR_VERTEX_SOURCE = 1, GLAMOR_VERTEX_MASK = 2).
-	mut pos_slot := 0
-	mut src_slot := 1
-	mut mask_slot := 2
-	mut layer_slot := 2
-	if prog := ctx.programs[ctx.current_program] {
-		if p := prog.attrib_locs['primitive'] {
-			pos_slot = int(p)
-		} else if p := prog.attrib_locs['position'] {
-			pos_slot = int(p)
-		} else if p := prog.attrib_locs['v_position'] {
-			pos_slot = int(p)
-		}
-		if s := prog.attrib_locs['v_texcoord0'] {
-			src_slot = int(s)
-		} else if s := prog.attrib_locs['v_texcoord'] {
-			src_slot = int(s)
-		} else if s := prog.attrib_locs['source'] {
-			src_slot = int(s)
-		}
-		if m := prog.attrib_locs['v_texcoord1'] {
-			mask_slot = int(m)
-		}
-		if l := prog.attrib_locs['a_layer'] {
-			layer_slot = int(l)
-		} else if l := prog.attrib_locs['layer'] {
-			layer_slot = int(l)
-		}
-	}
-	if pos_slot >= 0 && pos_slot < 16 && vao.attribs[pos_slot].enabled {
-		pos = read_attrib_f32(ctx, vao.attribs[pos_slot], idx)
+	if ds.pos_slot >= 0 && ds.pos_slot < 16 && vao.attribs[ds.pos_slot].enabled {
+		pos = read_attrib_from(ds.bases[ds.pos_slot], &vao.attribs[ds.pos_slot], idx)
 	} else if vao.attribs[0].enabled {
-		pos = read_attrib_f32(ctx, vao.attribs[0], idx)
+		pos = read_attrib_f32(ctx, &vao.attribs[0], idx)
 	}
-	if src_slot >= 0 && src_slot < 16 && vao.attribs[src_slot].enabled {
-		a1 := read_attrib_f32(ctx, vao.attribs[src_slot], idx)
+	if ds.src_slot >= 0 && ds.src_slot < 16 && vao.attribs[ds.src_slot].enabled {
+		a1 := read_attrib_from(ds.bases[ds.src_slot], &vao.attribs[ds.src_slot], idx)
 		uv = [a1[0], a1[1]]!
 	} else if vao.attribs[1].enabled {
-		a1 := read_attrib_f32(ctx, vao.attribs[1], idx)
+		a1 := read_attrib_f32(ctx, &vao.attribs[1], idx)
 		uv = [a1[0], a1[1]]!
 	}
-	if mask_slot >= 0 && mask_slot < 16 && vao.attribs[mask_slot].enabled {
-		a2 := read_attrib_f32(ctx, vao.attribs[mask_slot], idx)
+	if ds.mask_slot >= 0 && ds.mask_slot < 16 && vao.attribs[ds.mask_slot].enabled {
+		a2 := read_attrib_from(ds.bases[ds.mask_slot], &vao.attribs[ds.mask_slot], idx)
 		uv2 = [a2[0], a2[1]]!
 	}
 	mut layer := f32(0)
-	if layer_slot >= 0 && layer_slot < 16 && vao.attribs[layer_slot].enabled {
-		al := read_attrib_f32(ctx, vao.attribs[layer_slot], idx)
+	if ds.layer_slot >= 0 && ds.layer_slot < 16 && vao.attribs[ds.layer_slot].enabled {
+		al := read_attrib_from(ds.bases[ds.layer_slot], &vao.attribs[ds.layer_slot], idx)
 		layer = al[0]
 	}
 	raw_x := pos[0]
 	raw_y := pos[1]
-	// Apply program uniforms (glamor solid fg/source color, fill_pos/glyph_pos UV, v_matrix transform).
-	if prog := ctx.programs[ctx.current_program] {
-		atlas_scaled := prog.atlas_dim_inv != 1.0
-		if atlas_scaled {
-			// glamor's glyph shader: glyph_pos = source.xy * ATLAS_DIM_INV
-			uv[0] *= prog.atlas_dim_inv
-			uv[1] *= prog.atlas_dim_inv
+	if ds.has_prog {
+		mut uv_scaled := false
+		if ds.atlas_inv != 1.0 {
+			uv[0] *= ds.atlas_inv
+			uv[1] *= ds.atlas_inv
+			uv_scaled = true
 		}
-		if prog.solid_fg_loc > 0 {
-			if u := prog.uniforms[prog.solid_fg_loc] {
-				col = [u.fvals[0], u.fvals[1], u.fvals[2], u.fvals[3]]!
-			}
+		if ds.has_fg {
+			col = ds.fg
 		}
-		mut uv_scaled := atlas_scaled
-		if !vao.attribs[1].enabled && prog.fill_size_inv_loc > 0 {
-			mut off_x := f32(0)
-			mut off_y := f32(0)
-			if prog.fill_offset_loc > 0 {
-				if uo := prog.uniforms[prog.fill_offset_loc] {
-					off_x = uo.fvals[0]
-					off_y = uo.fvals[1]
-				}
-			}
-			if us := prog.uniforms[prog.fill_size_inv_loc] {
-				uv[0] = (off_x + raw_x) * us.fvals[0]
-				uv[1] = (off_y + raw_y) * us.fvals[1]
-				uv_scaled = true
-			}
+		if !vao.attribs[1].enabled && ds.has_fill_inv {
+			uv[0] = (ds.fill_offset[0] + raw_x) * ds.fill_inv[0]
+			uv[1] = (ds.fill_offset[1] + raw_y) * ds.fill_inv[1]
+			uv_scaled = true
 		}
-		if !uv_scaled {
-			// Last-resort fallback: shader gives UVs in texel units of the
-			// texture bound to the unit its sampler uniform selects.
-			mut unit := 0
-			if prog.sampler_loc > 0 {
-				if su := prog.uniforms[prog.sampler_loc] {
-					if su.ivals[0] >= 0 && su.ivals[0] < 16 {
-						unit = int(su.ivals[0])
-					}
-				}
-			}
-			if ti := ctx.bound_textures_2d[unit] {
-				if tx := ctx.textures[ti] {
-					if tx.width > 1 && tx.height > 1 {
-						uv[0] = uv[0] / f32(tx.width)
-						uv[1] = uv[1] / f32(tx.height)
-					}
-				}
-			}
+		if !uv_scaled && ds.has_texel_scale {
+			uv[0] *= ds.texel_scale[0]
+			uv[1] *= ds.texel_scale[1]
 		}
-		_ = uv_scaled
-		if prog.u_size_loc > 0 {
-			if us := prog.uniforms[prog.u_size_loc] {
-				if us.count == 2 && us.fvals[0] > 0 && us.fvals[1] > 0 {
-					// sokol-style pixel-space UI vertex shader:
-					// pos.x = x / u_size.x * 2 - 1; pos.y = 1 - y / u_size.y * 2
-					pos[0] = raw_x / us.fvals[0] * 2.0 - 1.0
-					pos[1] = 1.0 - raw_y / us.fvals[1] * 2.0
-				}
-			}
+		if ds.has_u_size {
+			pos[0] = raw_x / ds.u_size[0] * 2.0 - 1.0
+			pos[1] = 1.0 - raw_y / ds.u_size[1] * 2.0
 		}
-		if prog.offset_loc > 0 {
-			if uo := prog.uniforms[prog.offset_loc] {
-				pos[0] += uo.fvals[0]
-				pos[1] += uo.fvals[1]
-				pos[2] += uo.fvals[2]
-			}
+		if ds.has_offset {
+			pos[0] += ds.offset[0]
+			pos[1] += ds.offset[1]
+			pos[2] += ds.offset[2]
 		}
-		if prog.vp_matrix_loc > 0 {
-			if um := prog.uniforms[prog.vp_matrix_loc] {
-				if um.count == 16 {
-					tx, ty, tz, tw := transform_vec4(um.fvals, pos[0], pos[1], pos[2], pos[3])
-					pos = [tx, ty, tz, tw]!
-				}
-			}
+		if ds.has_mvp {
+			tx, ty, tz, tw := transform_vec4(ds.mvp, pos[0], pos[1], pos[2], pos[3])
+			pos = [tx, ty, tz, tw]!
+		} else {
+			// glamor's shaders set gl_Position.zw = vec2(0,1); attribute zw
+			// are data, not clip coordinates.
+			pos[2] = 0.0
+			pos[3] = 1.0
 		}
-		if prog.v_matrix_loc > 0 {
-			if u := prog.uniforms[prog.v_matrix_loc] {
-				// glamor's v_matrix is vec4(scale_x, off_x, scale_y, off_y):
-				// gl_Position.x = raw_x * v_matrix.x + v_matrix.y
-				// gl_Position.y = raw_y * v_matrix.z + v_matrix.w
-				if u.count == 4 {
-					pos[0] = raw_x * u.fvals[0] + u.fvals[1]
-					pos[1] = raw_y * u.fvals[2] + u.fvals[3]
-				}
-			}
+		if ds.has_v_matrix {
+			pos[0] = raw_x * ds.v_matrix[0] + ds.v_matrix[1]
+			pos[1] = raw_y * ds.v_matrix[2] + ds.v_matrix[3]
 		}
-		// Generic color attribute (slot 3 or named a_color/color) if enabled.
-		mut col_slot := 3
-		if c := prog.attrib_locs['a_color'] {
-			col_slot = int(c)
-		} else if c := prog.attrib_locs['color'] {
-			col_slot = int(c)
-		}
-		if col_slot >= 0 && col_slot < 16 && vao.attribs[col_slot].enabled {
-			c4 := read_attrib_f32(ctx, vao.attribs[col_slot], idx)
+		if ds.col_slot >= 0 && ds.col_slot < 16 && vao.attribs[ds.col_slot].enabled {
+			c4 := read_attrib_from(ds.bases[ds.col_slot], &vao.attribs[ds.col_slot], idx)
 			col = [c4[0], c4[1], c4[2], c4[3]]!
 		}
 	}
@@ -722,7 +895,7 @@ fn emit_line_segment_quad(mut out []GlVertex, a GlVertex, b GlVertex, half_px_x 
 	out << v3
 }
 
-fn expand_lines_or_points(ctx &Context, mode u32, raw []GlVertex) []GlVertex {
+fn expand_lines_or_points(ctx &Context, mode u32, raw &[]GlVertex) []GlVertex {
 	vw := if ctx.viewport[2] > 0 { f32(ctx.viewport[2]) } else { f32(1) }
 	vh := if ctx.viewport[3] > 0 { f32(ctx.viewport[3]) } else { f32(1) }
 	half_x := f32(1.0) / vw
@@ -775,6 +948,54 @@ fn expand_lines_or_points(ctx &Context, mode u32, raw []GlVertex) []GlVertex {
 	return out
 }
 
+// A non-nil index pointer selects indexed fetch; otherwise start at first.
+struct TriangleStream {
+	count   int
+	first   int
+	indices voidptr
+	typ     u32
+}
+
+@[inline]
+fn element_index(indices voidptr, typ u32, i int) int {
+	unsafe {
+		return match typ {
+			gl_unsigned_byte { int((&u8(indices))[i]) }
+			gl_unsigned_short { int((&u16(indices))[i]) }
+			gl_unsigned_int { int((&u32(indices))[i]) }
+			else { i }
+		}
+	}
+}
+
+// Decode directly into the mapped Gen9 pool. Cache packed vertices locally
+// rather than reading shared indices back from the GPU mapping.
+fn stream_triangles(ctx &Context, stream TriangleStream, vbo voidptr, count int, array_texture bool) {
+	vao := current_vao(ctx)
+	ds := resolve_draw_program(ctx, vao)
+	mut keys := [16]u64{}
+	mut packed := [16][12]f32{}
+	unsafe {
+		mut dst := &f32(vbo)
+		for i in 0 .. count {
+			idx := if stream.indices == nil {
+				stream.first + i
+			} else {
+				element_index(stream.indices, stream.typ, i)
+			}
+			slot := idx & 15
+			key := u64(idx) + 1
+			if keys[slot] != key {
+				v := read_program_vertex(ctx, vao, idx, ds)
+				packed[slot] = [v.x, v.y, v.z, v.w, v.r, v.g, v.b, v.a, v.u, v.v,
+					if array_texture { v.layer } else { v.u2 }, v.v2]!
+				keys[slot] = key
+			}
+			C.memcpy(dst + i * 12, &packed[slot][0], sizeof(packed[0]))
+		}
+	}
+}
+
 @[export: 'glDrawElements']
 pub fn mv_gl_draw_elements(mode u32, count i32, typ u32, indices voidptr) {
 	mut ctx := current_gl_context()
@@ -796,27 +1017,29 @@ pub fn mv_gl_draw_elements(mode u32, count i32, typ u32, indices voidptr) {
 		return
 	}
 	use_prog := ctx.current_program != 0 && vao.attribs[0].enabled
+	if use_prog && mode == gl_triangles && C.mv_trace_enabled() == 0 {
+		submit_draw(mut ctx, mode, []GlVertex{}, TriangleStream{ count: int(count), indices: idx_ptr, typ: typ })
+		return
+	}
+	ds := resolve_draw_program(ctx, vao)
 	mut raw := []GlVertex{cap: int(count)}
 	for i in 0 .. int(count) {
-		vidx := unsafe {
-			match typ {
-				gl_unsigned_byte { int((&u8(idx_ptr))[i]) }
-				gl_unsigned_short { int((&u16(idx_ptr))[i]) }
-				gl_unsigned_int { int((&u32(idx_ptr))[i]) }
-				else { i }
-			}
-		}
+		vidx := element_index(idx_ptr, typ, i)
 		if use_prog {
-			mut vx := read_program_vertex(ctx, vao, vidx)
-			// shaders assign gl_Position.zw = vec2(0,1); attrs are data
-			vx.z = 0.0
-			vx.w = 1.0
-			raw << vx
+			raw << read_program_vertex(ctx, vao, vidx, ds)
 		} else {
 			raw << read_va_vertex(ctx, vidx)
 		}
 	}
-	tris := if mode == gl_lines || mode == gl_line_strip || mode == gl_line_loop || mode == gl_points {
+	submit_vertex_array(mut ctx, mode, raw)
+}
+
+fn submit_vertex_array(mut ctx Context, mode u32, raw &[]GlVertex) {
+	if mode == gl_triangles || mode == gl_quads {
+		submit_primitives(mut ctx, mode, raw)
+		return
+	}
+	mut tris := if mode == gl_lines || mode == gl_line_strip || mode == gl_line_loop || mode == gl_points {
 		expand_lines_or_points(ctx, mode, raw)
 	} else {
 		expand_topology_to_triangles(mode, raw)
@@ -824,6 +1047,7 @@ pub fn mv_gl_draw_elements(mode u32, count i32, typ u32, indices voidptr) {
 	if tris.len >= 3 {
 		submit_primitives(mut ctx, gl_triangles, tris)
 	}
+	unsafe { tris.free() }
 }
 
 @[export: 'glDrawArraysInstanced']

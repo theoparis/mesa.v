@@ -3,6 +3,10 @@ module gen9
 import drm
 import math
 
+#include "@VMODROOT/gl/gl_teximage_shim.h"
+
+fn C.mv_fill_u32(dst voidptr, value u32, count u64)
+
 // Gen9 SurfaceFormat constants (from Mesa ISL / gen9).
 pub const surface_format_bgra8 = u32(0x0c0) // B8G8R8A8_UNORM
 pub const surface_format_rgba8 = u32(0x0c7) // R8G8B8A8_UNORM
@@ -83,11 +87,14 @@ pub mut:
 	tex_bo          &drm.Buffer = unsafe { nil }
 	tex_width       u32
 	tex_height      u32
+	tex_layers      u32 // Nonzero for a 2D array, including a single-layer array.
 	tex_pitch       u32
 	tex_format      u32 = surface_format_rgba8
 	tex_scs         u32 = scs_rgba
 	tex_linear      bool
-	tex_clamp       bool = true
+	tex_clamp_s     bool = true
+	tex_clamp_t     bool = true
+	alpha_cutout    f32 // discard fragment alpha below this reference; zero disables it
 	masked          bool
 	mask_bo         &drm.Buffer = unsafe { nil }
 	mask_width      u32
@@ -219,6 +226,22 @@ fn make_surface_state(target &drm.Buffer, format u32, width u32, height u32, pit
 	return s
 }
 
+// Base-level linear 2D arrays use VALIGN_4. QPitch is in units of four rows.
+pub fn array_layer_rows(height u32) u32 {
+	return (height + 3) & ~u32(3)
+}
+
+fn make_texture_surface_state(state DrawState) [16]u32 {
+	mut s := make_surface_state(state.tex_bo, state.tex_format, state.tex_width, state.tex_height,
+		state.tex_pitch, state.tex_scs)
+	if state.tex_layers != 0 {
+		s[0] |= u32(1) << 28 // Surface Array
+		s[1] = array_layer_rows(state.tex_height) >> 2
+		s[3] |= (state.tex_layers - 1) << 21 // Depth
+	}
+	return s
+}
+
 fn clamp_scissor_rect(width u32, height u32, scissor [4]int, y_flip bool) (bool, u32, u32, u32, u32) {
 	if scissor[2] <= 0 || scissor[3] <= 0 {
 		return false, 0, 0, 0, 0
@@ -248,17 +271,21 @@ fn clamp_scissor_rect(width u32, height u32, scissor [4]int, y_flip bool) (bool,
 	return true, u32(x0), u32(y0), u32(x1), u32(y1)
 }
 
-fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_min_y u32, sc_max_x u32, sc_max_y u32) []u32 {
-	mut d := []u32{len: 80} // 320 bytes
+fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_min_y u32, sc_max_x u32, sc_max_y u32) [80]u32 {
+	mut d := [80]u32{}
 	// BLEND_STATE at offset 0 (3 dwords): header + one entry.
-	d[0] = 0
+	if state.alpha_cutout > 0 {
+		d[0] = (u32(1) << 27) | (cmp_gequal << 24) // Alpha Test Enable / Function
+		d[16] = 1 // COLOR_CALC_STATE: float32 alpha reference
+		d[17] = fbits(state.alpha_cutout)
+	}
 	if state.blend_enabled {
 		d[1] = (u32(1) << 31) | ((state.blend_src & 0x1f) << 26) | ((state.blend_dst & 0x1f) << 21) | ((state.blend_src_alpha & 0x1f) << 13) | ((state.blend_dst_alpha & 0x1f) << 8)
 	} else {
 		d[1] = 0
 	}
 	d[2] = (u32(1) << 0) | (u32(1) << 1) | (u32(2) << 2)
-	// COLOR_CALC_STATE at offset 64: 6 zero dwords.
+	// COLOR_CALC_STATE at offset 64: alpha reference and blend constants.
 	// CC_VIEWPORT at offset 128: min depth 0.0, max depth 1.0.
 	d[32] = fbits(0.0)
 	d[33] = fbits(1.0)
@@ -292,11 +319,12 @@ fn make_dynamic_state(width u32, height u32, state DrawState, sc_min_x u32, sc_m
 	d[65] = (sc_max_y << 16) | sc_max_x
 	// SAMPLER_STATE 0 at offset 288 (4 dwords, 32-byte aligned).
 	filt := if state.tex_linear { u32(1) } else { u32(0) } // 0=NEAREST, 1=LINEAR
-	addr := if state.tex_clamp { u32(2) } else { u32(0) } // 2=CLAMP, 0=WRAP
+	addr_s := if state.tex_clamp_s { u32(2) } else { u32(0) } // 2=CLAMP, 0=WRAP
+	addr_t := if state.tex_clamp_t { u32(2) } else { u32(0) }
 	d[72] = (filt << 17) | (filt << 14)
 	d[73] = 0
 	d[74] = 0
-	d[75] = (addr << 6) | (addr << 3) | addr
+	d[75] = (addr_s << 6) | (addr_t << 3) | u32(2)
 	// SAMPLER_STATE 1 at offset 304 (4 dwords) for optional mask texture.
 	mfilt := if state.mask_linear { u32(1) } else { u32(0) }
 	maddr := if state.mask_clamp { u32(2) } else { u32(0) }
@@ -362,6 +390,20 @@ fn emit_disabled_stages(mut b Batch) {
 	}
 }
 
+fn emit_ps_fragment_state(mut b Batch, state DrawState) {
+	b.emit(h(so_ps_extra, 2))
+	b.emit((u32(1) << 31) | (u32(1) << 8)) // Valid and interpolated attributes.
+	b.emit(h(so_ps_blend, 2))
+	mut blend := u32(1) << 30 // Has Writeable RT
+	if state.alpha_cutout > 0 {
+		blend |= u32(1) << 8 // Alpha Test Enable
+	}
+	if state.blend_enabled {
+		blend |= (u32(1) << 29) | ((state.blend_src & 0x1f) << 24) | ((state.blend_dst & 0x1f) << 19) | ((state.blend_src_alpha & 0x1f) << 14) | ((state.blend_dst_alpha & 0x1f) << 9)
+	}
+	b.emit(blend)
+}
+
 fn emit_ps(mut b Batch, kernel_off u32, textured bool, masked bool) {
 	b.emit(h(so_ps, 12))
 	b.emit(kernel_off)
@@ -422,6 +464,8 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 	instr_buf := cache.instr_buf
 	ps_off := if masked {
 		cache.ps_src_mask_off
+	} else if textured && state.tex_layers != 0 {
+		cache.ps_array_off
 	} else if textured {
 		cache.ps_tex_off
 	} else {
@@ -440,7 +484,7 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 		surf_words[i] = ss_rt[i]
 	}
 	if textured {
-		ss_tex := make_surface_state(state.tex_bo, state.tex_format, state.tex_width, state.tex_height, state.tex_pitch, state.tex_scs)
+		ss_tex := make_texture_surface_state(state)
 		for i in 0 .. 16 {
 			surf_words[16 + i] = ss_tex[i]
 		}
@@ -471,7 +515,7 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 		dyn_buf.unref()
 	}
 	dyn_words := make_dynamic_state(width, height, state, sc_min_x, sc_min_y, sc_max_x, sc_max_y)
-	dyn_buf.write(dyn_words.data, u64(dyn_words.len * 4))!
+	dyn_buf.write(&dyn_words[0], sizeof(dyn_words))!
 
 	// Vertex buffer: vec4 position + vec4 colour + vec4 texcoord(u, v, 0, 1) per vertex (48 bytes).
 	// Pack directly into mapped GEM memory to avoid an intermediate []u32 allocation and copy.
@@ -592,16 +636,7 @@ pub fn draw_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, heig
 
 	// Pixel stage.
 	emit_ps(mut b, ps_off, textured, masked)
-	b.emit(h(so_ps_extra, 2))
-	// Pixel Shader Valid (31) | Attribute Enable (8) | Pixel Shader Computed Depth Mode (bit 14 = PSCDEPTH_OFF)
-	// When depth buffer is active, ensure EarlyZ / interpolated depth flows by keeping PSCDEPTH_OFF (0).
-	b.emit((u32(1) << 31) | (u32(1) << 8))
-	b.emit(h(so_ps_blend, 2))
-	if state.blend_enabled {
-		b.emit((u32(1) << 30) | (u32(1) << 29) | ((state.blend_src & 0x1f) << 24) | ((state.blend_dst & 0x1f) << 19) | ((state.blend_src_alpha & 0x1f) << 14) | ((state.blend_dst_alpha & 0x1f) << 9))
-	} else {
-		b.emit(u32(1) << 30) // has writeable RT
-	}
+	emit_ps_fragment_state(mut b, state)
 	b.emit(h(so_cc_state_pointers, 2))
 	b.emit(64 | 1) // COLOR_CALC_STATE offset 64, pointer valid
 	b.emit(h(so_blend_state_pointers, 2))
@@ -641,6 +676,7 @@ mut:
 	instr_buf       drm.Buffer
 	ps_attr_off     u32
 	ps_tex_off      u32
+	ps_array_off    u32
 	ps_src_mask_off u32
 	valid           bool
 }
@@ -748,13 +784,8 @@ pub fn clear_depth_buffer(mgr &drm.Bufmgr, depth_bo &drm.Buffer, depth_val f32) 
 	depth_bo.wait(5_000_000_000) or {}
 	ptr := depth_bo.map(true)!
 	bits := math.f32_bits(depth_val)
-	count := int(depth_bo.size / 4)
-	unsafe {
-		mut p := &u32(ptr)
-		for i in 0 .. count {
-			p[i] = bits
-		}
-	}
+	// Fill 32 bits at a time without a per-element V loop.
+	C.mv_fill_u32(ptr, bits, depth_bo.size / 4)
 	depth_bo.unmap()!
 	// Emit a PIPE_CONTROL depth+render cache flush so GPU sees the clear.
 	mut b := new_batch(mgr)!
@@ -785,7 +816,7 @@ fn get_shader_cache(mgr &drm.Bufmgr) !&ShaderCache {
 	ps_attr := build_ps_attr_kernel()
 	ps_tex := build_ps_tex_kernel()
 	ps_src_mask := build_ps_src_mask_kernel()
-	mut code := []u32{cap: 384}
+	mut code := []u32{cap: 512}
 	for word in vs {
 		code << word
 	}
@@ -810,6 +841,13 @@ fn get_shader_cache(mgr &drm.Bufmgr) !&ShaderCache {
 	for word in ps_src_mask {
 		code << word
 	}
+	for code.len * 4 % 64 != 0 {
+		code << 0
+	}
+	ps_array_off := u32(code.len * 4)
+	for word in build_ps_texture_kernel(true) {
+		code << word
+	}
 	instr_buf.write(code.data, u64(code.len * 4)) or {
 		instr_buf.unref()
 		return err
@@ -819,6 +857,7 @@ fn get_shader_cache(mgr &drm.Bufmgr) !&ShaderCache {
 		instr_buf:       instr_buf
 		ps_attr_off:     ps_attr_off
 		ps_tex_off:      ps_tex_off
+		ps_array_off:    ps_array_off
 		ps_src_mask_off: ps_src_mask_off
 		valid:           true
 	}

@@ -545,15 +545,21 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: allocate all layers contiguously (layer-major)
+	if target == gl_texture_2d_array {
 		if level != 0 {
 			return
 		}
-		if ctx.bound_texture_2d == 0 {
+		if border != 0 || width <= 0 || height <= 0 || depth <= 0 || width > tex2_max_texture_size
+			|| height > tex2_max_texture_size || depth > 2048 {
+			set_gl_error(gl_invalid_value)
+			return
+		}
+		id := ctx.bound_textures_array[ctx.active_tex_unit]
+		if id == 0 {
 			set_gl_error(gl_invalid_operation)
 			return
 		}
-		mut t := ensure_texture(mut ctx, ctx.bound_texture_2d)
+		mut t := ensure_texture(mut ctx, id)
 		if t.has_bo {
 			t.bo.wait(gl_wait_timeout_ns) or {}
 			t.bo.unref()
@@ -572,8 +578,8 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 			return
 		}
 		pitch := ((u32(width) * bpp + 63) / 64) * 64
-		size := u64(pitch) * u64(height) * u64(depth)
-		bo := g_current_display.mgr.alloc('gl array texture', size, 4096) or {
+		layer_size := u64(pitch) * u64(gen9.array_layer_rows(u32(height)))
+		bo := g_current_display.mgr.alloc('gl array texture', layer_size * u64(depth), 4096) or {
 			set_gl_error(gl_out_of_memory)
 			return
 		}
@@ -585,7 +591,6 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 		if data != unsafe { nil } {
 			// array data is layer-major: each layer holds `height` rows
 			src_stride := (u64(width) * u64(bpp) + 3) & ~u64(3)
-			layer_size := u64(pitch) * u64(height)
 			unsafe {
 				dst := &u8(mapped)
 				sp := &u8(data)
@@ -605,7 +610,11 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 		t.pitch = pitch
 		t.bpp = bpp
 		t.hw_format = hw_fmt
-		t.hw_scs = if hw_fmt == gen9.surface_format_r8 && t.swizzle_a_red { gen9.scs_rrrr } else { hw_scs }
+		t.hw_scs = if hw_fmt == gen9.surface_format_r8 && t.swizzle_a_red {
+			gen9.scs_rrrr
+		} else {
+			hw_scs
+		}
 		t.bo = bo
 		t.has_bo = true
 		return
@@ -638,28 +647,31 @@ pub fn mv_gl_tex_sub_image3_d(target u32, level i32, xoffset i32, yoffset i32, z
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: upload slice at zoffset
-		if ctx.bound_texture_2d == 0 {
-			return
-		}
-		t := ctx.textures[ctx.bound_texture_2d] or { return }
+	if target == gl_texture_2d_array {
+		id := ctx.bound_textures_array[ctx.active_tex_unit]
+		t := ctx.textures[id] or { return }
 		if !t.has_bo || typ != gl_unsigned_byte || level != 0 || zoffset < 0 || zoffset >= t.layers {
 			return
 		}
 		bpp, _, _ := tex_format_info(format) or { return }
-		if xoffset < 0 || yoffset < 0 || xoffset + width > t.width || yoffset + height > t.height {
+		if xoffset < 0 || yoffset < 0 || width <= 0 || height <= 0 || depth <= 0
+			|| width > t.width - xoffset || height > t.height - yoffset || depth > t.layers - zoffset
+			|| bpp != t.bpp {
 			return
 		}
-		layer_base := u64(zoffset) * u64(t.pitch) * u64(t.height)
+		layer_stride := u64(t.pitch) * u64(gen9.array_layer_rows(u32(t.height)))
 		t.bo.wait(gl_wait_timeout_ns) or {}
 		mapped := t.bo.map(true) or { return }
 		if data != unsafe { nil } {
 			src_stride := (u64(width) * u64(bpp) + 3) & ~u64(3)
 			unsafe {
-				dst := &u8(mapped) + layer_base + u64(yoffset) * u64(t.pitch) + u64(xoffset) * u64(bpp)
+				dst := &u8(mapped) + u64(zoffset) * layer_stride + u64(yoffset) * u64(t.pitch) + u64(xoffset) * u64(bpp)
 				sp := &u8(data)
-				for row in 0 .. int(height) {
-					C.memcpy(dst + u64(row) * u64(t.pitch), sp + u64(row) * src_stride, u64(width) * u64(bpp))
+				for l in 0 .. int(depth) {
+					for row in 0 .. int(height) {
+						C.memcpy(dst + u64(l) * layer_stride + u64(row) * u64(t.pitch),
+							sp + (u64(l) * u64(height) + u64(row)) * src_stride, u64(width) * u64(bpp))
+					}
 				}
 			}
 		}
