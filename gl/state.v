@@ -268,6 +268,8 @@ mut:
 	current_program     u32
 	color_mask          [4]bool = [true, true, true, true]!
 	unpack_row_length   int
+	unpack_skip_rows    int
+	unpack_skip_pixels  int
 	pack_row_length     int
 	next_sampler_id     u32 = 1
 	samplers            map[u32]&SamplerObject

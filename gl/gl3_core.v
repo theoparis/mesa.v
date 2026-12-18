@@ -19,6 +19,7 @@ const gl_extension_list = [
 	c'GL_ARB_texture_rg',
 	c'GL_EXT_texture_format_BGRA8888',
 	c'GL_ARB_map_buffer_range',
+	c'GL_EXT_unpack_subimage',
 	c'GL_ARB_texture_swizzle',
 	c'GL_ARB_sampler_objects',
 	// GL_ARB_instanced_arrays is deliberately NOT advertised: glamor would

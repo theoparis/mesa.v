@@ -135,7 +135,7 @@ fn pack_clear_color(c [4]f32, is_bgra bool) u32 {
 	return r | (g << 8) | (b << 16) | (a << 24)
 }
 
-const gl_extensions_str = c'GL_OES_EGL_image GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_ARB_vertex_array_object GL_OES_vertex_array_object GL_ARB_texture_border_clamp GL_OES_texture_border_clamp GL_ARB_texture_non_power_of_two GL_ARB_texture_rg GL_EXT_texture_format_BGRA8888 GL_ARB_map_buffer_range GL_ARB_texture_swizzle'
+const gl_extensions_str = c'GL_OES_EGL_image GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_ARB_vertex_array_object GL_OES_vertex_array_object GL_ARB_texture_border_clamp GL_OES_texture_border_clamp GL_ARB_texture_non_power_of_two GL_ARB_texture_rg GL_EXT_texture_format_BGRA8888 GL_ARB_map_buffer_range GL_ARB_texture_swizzle GL_EXT_unpack_subimage'
 
 @[export: 'glGetString']
 pub fn mv_gl_get_string(name u32) &char {
@@ -581,6 +581,20 @@ pub fn mv_gl_pixel_storei(pname u32, param i32) {
 			}
 			ctx.unpack_row_length = int(param)
 		}
+		gl_unpack_skip_rows {
+			if param < 0 {
+				set_gl_error(gl_invalid_value)
+				return
+			}
+			ctx.unpack_skip_rows = int(param)
+		}
+		gl_unpack_skip_pixels {
+			if param < 0 {
+				set_gl_error(gl_invalid_value)
+				return
+			}
+			ctx.unpack_skip_pixels = int(param)
+		}
 		gl_pack_row_length {
 			if param < 0 {
 				set_gl_error(gl_invalid_value)
@@ -908,13 +922,18 @@ fn ensure_texture(mut ctx Context, id u32) &Texture {
 }
 
 fn upload_tex_rows(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, bpp u32, unpack_align int, unpack_row_len int, src voidptr) {
+	upload_tex_rows_skip(dst, dst_pitch, xoff, yoff, w, h, bpp, unpack_align, unpack_row_len, 0, 0, src)
+}
+
+// unpack_skip_rows/pixels implement GL_UNPACK_SKIP_* (GL_EXT_unpack_subimage).
+fn upload_tex_rows_skip(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, bpp u32, unpack_align int, unpack_row_len int, skip_rows int, skip_pixels int, src voidptr) {
 	row_bytes := u64(w) * u64(bpp)
 	row_pixels := if unpack_row_len > 0 { u64(unpack_row_len) } else { u64(w) }
 	align := u64(if unpack_align > 0 { unpack_align } else { 4 })
 	src_stride := ((row_pixels * u64(bpp) + align - 1) / align) * align
 	unsafe {
 		d := &u8(dst)
-		s := &u8(src)
+		s := &u8(src) + u64(skip_rows) * src_stride + u64(skip_pixels) * u64(bpp)
 		for row in 0 .. h {
 			C.memcpy(d + u64(yoff + row) * u64(dst_pitch) + u64(xoff) * u64(bpp), s + u64(row) * src_stride, row_bytes)
 		}
@@ -922,12 +941,16 @@ fn upload_tex_rows(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int,
 }
 
 fn upload_tex_rows_rgb_to_rgba(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, unpack_align int, unpack_row_len int, src voidptr) {
+	upload_tex_rows_rgb_to_rgba_skip(dst, dst_pitch, xoff, yoff, w, h, unpack_align, unpack_row_len, 0, 0, src)
+}
+
+fn upload_tex_rows_rgb_to_rgba_skip(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, unpack_align int, unpack_row_len int, skip_rows int, skip_pixels int, src voidptr) {
 	row_pixels := if unpack_row_len > 0 { u64(unpack_row_len) } else { u64(w) }
 	align := u64(if unpack_align > 0 { unpack_align } else { 4 })
 	src_stride := ((row_pixels * 3 + align - 1) / align) * align
 	unsafe {
 		d := &u8(dst)
-		s := &u8(src)
+		s := &u8(src) + u64(skip_rows) * src_stride + u64(skip_pixels) * 3
 		for row in 0 .. h {
 			drow := d + u64(yoff + row) * u64(dst_pitch) + u64(xoff) * 4
 			srow := s + u64(row) * src_stride
@@ -1188,9 +1211,9 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 			C.memset(mapped, 0, size)
 		}
 	} else if format == gl_rgb {
-		upload_tex_rows_rgb_to_rgba(mapped, pitch, 0, 0, int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_rgb_to_rgba_skip(mapped, pitch, 0, 0, int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	} else {
-		upload_tex_rows(mapped, pitch, 0, 0, int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_skip(mapped, pitch, 0, 0, int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	}
 	bo.unmap() or {
 		bo.unref()
@@ -1263,9 +1286,9 @@ pub fn mv_gl_tex_sub_image_2d(target u32, level i32, xoffset i32, yoffset i32, w
 		return
 	}
 	if format == gl_rgb {
-		upload_tex_rows_rgb_to_rgba(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_rgb_to_rgba_skip(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	} else {
-		upload_tex_rows(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_skip(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	}
 	t.bo.unmap() or {
 		set_gl_error(gl_out_of_memory)
