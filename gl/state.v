@@ -114,6 +114,7 @@ struct Framebuffer {
 mut:
 	id           u32
 	color_tex_id u32
+	color_rbo_id u32
 	depth_rbo_id u32
 	depth_bo     drm.Buffer
 	has_depth    bool
@@ -219,6 +220,15 @@ mut:
 	width  int
 	height int
 	format u32
+	// Set by glEGLImageTargetRenderbufferStorageOES: the renderbuffer renders
+	// into the EGLImage's BO instead of a texture-backed FBO.
+	has_bo    bool
+	bo        drm.Buffer
+	pitch     u32
+	hw_format u32
+	hw_scs    u32
+	is_bgra   bool
+	bpp       u32
 }
 
 @[heap]

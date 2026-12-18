@@ -29,6 +29,22 @@ struct RenderTargetInfo {
 fn current_draw_target(ctx &Context) ?RenderTargetInfo {
 	if ctx.bound_draw_fbo != 0 {
 		fb := ctx.fbos[ctx.bound_draw_fbo] or { return none }
+		if fb.color_rbo_id != 0 {
+			rbo := ctx.rbos[fb.color_rbo_id] or { return none }
+			if !rbo.has_bo || rbo.width <= 0 || rbo.height <= 0 {
+				return none
+			}
+			return RenderTargetInfo{
+				bo:        &rbo.bo
+				width:     rbo.width
+				height:    rbo.height
+				pitch:     rbo.pitch
+				hw_format: rbo.hw_format
+				is_bgra:   rbo.is_bgra
+				bpp:       rbo.bpp
+				is_fbo:    true
+			}
+		}
 		if fb.color_tex_id == 0 {
 			return none
 		}
@@ -66,6 +82,22 @@ fn current_draw_target(ctx &Context) ?RenderTargetInfo {
 fn current_read_target(ctx &Context) ?RenderTargetInfo {
 	if ctx.bound_read_fbo != 0 {
 		fb := ctx.fbos[ctx.bound_read_fbo] or { return none }
+		if fb.color_rbo_id != 0 {
+			rbo := ctx.rbos[fb.color_rbo_id] or { return none }
+			if !rbo.has_bo || rbo.width <= 0 || rbo.height <= 0 {
+				return none
+			}
+			return RenderTargetInfo{
+				bo:        &rbo.bo
+				width:     rbo.width
+				height:    rbo.height
+				pitch:     rbo.pitch
+				hw_format: rbo.hw_format
+				is_bgra:   rbo.is_bgra
+				bpp:       rbo.bpp
+				is_fbo:    true
+			}
+		}
 		if fb.color_tex_id == 0 {
 			return none
 		}
@@ -292,6 +324,9 @@ pub fn mv_gl_framebuffer_texture_2d(target u32, attachment u32, textarget u32, t
 	}
 	mut fb := ensure_fbo(mut ctx, fbo_id)
 	fb.color_tex_id = texture
+	if texture != 0 {
+		fb.color_rbo_id = 0
+	}
 }
 
 @[export: 'glCheckFramebufferStatus']
@@ -312,6 +347,13 @@ pub fn mv_gl_check_framebuffer_status(target u32) u32 {
 		return gl_framebuffer_complete
 	}
 	fb := ctx.fbos[fbo_id] or { return gl_framebuffer_incomplete_missing_attachment }
+	if fb.color_rbo_id != 0 {
+		rbo := ctx.rbos[fb.color_rbo_id] or { return gl_framebuffer_incomplete_attachment }
+		if !rbo.has_bo || rbo.width <= 0 || rbo.height <= 0 {
+			return gl_framebuffer_incomplete_attachment
+		}
+		return gl_framebuffer_complete
+	}
 	if fb.color_tex_id == 0 {
 		return gl_framebuffer_incomplete_missing_attachment
 	}

@@ -319,9 +319,14 @@ pub fn mv_gl_framebuffer_renderbuffer(target u32, attachment u32, renderbufferta
 	if ctx == unsafe { nil } || ctx.bound_draw_fbo == 0 {
 		return
 	}
+	mut fb := ensure_fbo(mut ctx, ctx.bound_draw_fbo)
 	if attachment == 0x8d00 || attachment == 0x821a { // GL_DEPTH_ATTACHMENT / GL_DEPTH_STENCIL_ATTACHMENT
-		mut fb := ensure_fbo(mut ctx, ctx.bound_draw_fbo)
 		fb.depth_rbo_id = renderbuffer
+	} else if attachment == gl_color_attachment0 {
+		fb.color_rbo_id = renderbuffer
+		if renderbuffer != 0 {
+			fb.color_tex_id = 0
+		}
 	}
 }
 

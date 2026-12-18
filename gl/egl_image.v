@@ -10,6 +10,7 @@ import intel.gen9
 const egl_image_magic = u64(0x6d65736176696d67) // 'mesavimg'
 
 const egl_native_pixmap_khr = u32(0x30b0)
+const gl_renderbuffer = u32(0x8d41)
 const egl_gl_texture_2d_khr = u32(0x30b1)
 const egl_linux_dma_buf_ext = u32(0x3270)
 
@@ -465,6 +466,46 @@ pub fn mv_egl_export_dmabuf_image_mesa(dpy voidptr, image voidptr, fds &i32, str
 
 // GL_OES_EGL_image: bind an EGLImage's GEM BO directly to the currently bound
 // GL_TEXTURE_2D object with zero copy.
+// GL_OES_EGL_image: bind an EGLImage's GEM BO to the currently bound
+// GL_RENDERBUFFER, so wlroots-style DMA-BUF renderbuffers render into it.
+@[export: 'glEGLImageTargetRenderbufferStorageOES']
+pub fn mv_gl_egl_image_target_renderbuffer_storage_oes(target u32, image voidptr) {
+	mut ctx := current_gl_context()
+	if ctx == unsafe { nil } {
+		return
+	}
+	if target != gl_renderbuffer {
+		set_gl_error(gl_invalid_enum)
+		return
+	}
+	if ctx.bound_rbo == 0 {
+		set_gl_error(gl_invalid_operation)
+		return
+	}
+	img := valid_egl_image(image) or {
+		set_gl_error(gl_invalid_value)
+		return
+	}
+	mut rbo := ctx.rbos[ctx.bound_rbo] or {
+		set_gl_error(gl_invalid_operation)
+		return
+	}
+	if rbo.has_bo {
+		rbo.bo.wait(gl_wait_timeout_ns) or {}
+		rbo.bo.unref()
+	}
+	img.bo.ref()
+	rbo.width = img.width
+	rbo.height = img.height
+	rbo.pitch = img.pitch
+	rbo.hw_format = img.hw_format
+	rbo.hw_scs = img.hw_scs
+	rbo.is_bgra = img.is_bgra
+	rbo.bpp = img.bpp
+	rbo.bo = img.bo
+	rbo.has_bo = true
+}
+
 @[export: 'glEGLImageTargetTexture2DOES']
 pub fn mv_gl_egl_image_target_texture_2d_oes(target u32, image voidptr) {
 	mut ctx := current_gl_context()
