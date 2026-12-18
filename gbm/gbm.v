@@ -477,7 +477,7 @@ pub fn gbm_bo_create(gbm_device voidptr, width u32, height u32, format u32, flag
 	if !format_supported(format) || width == 0 || height == 0 {
 		return unsafe { nil }
 	}
-	bo := alloc_gem(d, width, height, format)
+	bo := unsafe { alloc_gem(d, width, height, format) }
 	if bo == unsafe { nil } {
 		return unsafe { nil }
 	}
@@ -507,14 +507,14 @@ pub fn gbm_bo_import(gbm_device voidptr, bo_type u32, buffer voidptr, flags u32)
 	}
 	if bo_type == import_fd {
 		data := unsafe { &ImportFdData(buffer) }
-		return voidptr(import_prime(d, data.fd, data.width, data.height, data.stride, data.format))
+		return unsafe { voidptr(import_prime(d, data.fd, data.width, data.height, data.stride, data.format)) }
 	}
 	if bo_type == import_fd_modifier {
 		data := unsafe { &ImportFdModifierData(buffer) }
 		if data.num_fds == 0 || data.num_fds > 4 {
 			return unsafe { nil }
 		}
-		return voidptr(import_prime(d, data.fds[0], data.width, data.height, u32(data.strides[0]), data.format))
+		return unsafe { voidptr(import_prime(d, data.fds[0], data.width, data.height, u32(data.strides[0]), data.format)) }
 	}
 	return unsafe { nil }
 }
@@ -782,7 +782,7 @@ pub fn gbm_surface_lock_front_buffer(surface voidptr) voidptr {
 	if s.free_bos.len + s.locked.len >= surface_max_buffers {
 		return unsafe { nil }
 	}
-	bo := alloc_surface_bo(s)
+	bo := unsafe { alloc_surface_bo(s) }
 	if bo == unsafe { nil } {
 		return unsafe { nil }
 	}

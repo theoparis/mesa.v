@@ -196,7 +196,7 @@ fn create_egl_image_common(dpy voidptr, ctx voidptr, target u32, buffer voidptr,
 			return unsafe { nil }
 		}
 		c := unsafe { &Context(ctx) }
-		tex_id := u32(usize(buffer))
+		tex_id := u32(uint(buffer))
 		t := c.textures[tex_id] or {
 			set_egl_error(egl_bad_parameter)
 			return unsafe { nil }

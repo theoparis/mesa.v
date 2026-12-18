@@ -153,7 +153,7 @@ pub fn mv_gl_bind_buffer(target u32, buffer u32) {
 }
 
 @[export: 'glBufferData']
-pub fn mv_gl_buffer_data(target u32, size isize, data voidptr, usage u32) {
+pub fn mv_gl_buffer_data(target u32, size int, data voidptr, usage u32) {
 	_ = usage
 	mut ctx := current_gl_context()
 	if ctx == unsafe { nil } {
@@ -190,12 +190,12 @@ pub fn mv_gl_buffer_data(target u32, size isize, data voidptr, usage u32) {
 }
 
 @[export: 'glBufferStorage']
-pub fn mv_gl_buffer_storage(target u32, size isize, data voidptr, flags u32) {
+pub fn mv_gl_buffer_storage(target u32, size int, data voidptr, flags u32) {
 	mv_gl_buffer_data(target, size, data, flags)
 }
 
 @[export: 'glBufferSubData']
-pub fn mv_gl_buffer_sub_data(target u32, offset isize, size isize, data voidptr) {
+pub fn mv_gl_buffer_sub_data(target u32, offset int, size int, data voidptr) {
 	mut ctx := current_gl_context()
 	if ctx == unsafe { nil } {
 		return
@@ -250,7 +250,7 @@ pub fn mv_gl_map_buffer(target u32, access u32) voidptr {
 }
 
 @[export: 'glMapBufferRange']
-pub fn mv_gl_map_buffer_range(target u32, offset isize, length isize, access u32) voidptr {
+pub fn mv_gl_map_buffer_range(target u32, offset int, length int, access u32) voidptr {
 	_ = access
 	mut ctx := current_gl_context()
 	if ctx == unsafe { nil } {
@@ -315,12 +315,12 @@ pub fn mv_gl_bind_buffer_arb(target u32, buffer u32) {
 }
 
 @[export: 'glBufferDataARB']
-pub fn mv_gl_buffer_data_arb(target u32, size isize, data voidptr, usage u32) {
+pub fn mv_gl_buffer_data_arb(target u32, size int, data voidptr, usage u32) {
 	mv_gl_buffer_data(target, size, data, usage)
 }
 
 @[export: 'glBufferSubDataARB']
-pub fn mv_gl_buffer_sub_data_arb(target u32, offset isize, size isize, data voidptr) {
+pub fn mv_gl_buffer_sub_data_arb(target u32, offset int, size int, data voidptr) {
 	mv_gl_buffer_sub_data(target, offset, size, data)
 }
 
@@ -479,8 +479,8 @@ fn resolve_attrib_base(ctx &Context, a &VertexAttribState) voidptr {
 		if buf.data.len == 0 {
 			return unsafe { nil }
 		}
-		off := usize(a.ptr)
-		if off >= usize(buf.data.len) {
+		off := uint(a.ptr)
+		if off >= uint(buf.data.len) {
 			return unsafe { nil }
 		}
 		return unsafe { voidptr(&u8(buf.data.data) + off) }
@@ -1004,14 +1004,15 @@ pub fn mv_gl_draw_elements(mode u32, count i32, typ u32, indices voidptr) {
 	}
 	vao := current_vao(ctx)
 	ebo_id := if vao.ebo_id != 0 { vao.ebo_id } else { ctx.bound_element_buf }
-	mut idx_ptr := indices
-	if ebo_id != 0 {
+	idx_ptr := if ebo_id != 0 {
 		buf := ctx.buffers[ebo_id] or { return }
-		off := usize(indices)
-		if off >= usize(buf.data.len) {
+		off := uint(indices)
+		if off >= uint(buf.data.len) {
 			return
 		}
-		idx_ptr = unsafe { voidptr(&u8(buf.data.data) + off) }
+		unsafe { voidptr(&u8(buf.data.data) + off) }
+	} else {
+		indices
 	}
 	if idx_ptr == unsafe { nil } {
 		return

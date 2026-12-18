@@ -12,14 +12,15 @@ import os
 // lives in V.
 fn C.open(path &char, flags int) int
 
+// Mirrors drmVBlank in xf86drm.h (LP64: enum is int, long is i64).
 struct CDrmWaitVblankRequest {
-	typ      u32
+	typ      int
 	sequence u32
-	signal   u32
+	signal   u64
 }
 
 struct CDrmWaitVblankReply {
-	typ       u32
+	typ       int
 	sequence  u32
 	tval_sec  i64
 	tval_usec i64
@@ -31,11 +32,7 @@ union CDrmWaitVblankUnion {
 }
 
 struct CDrmWaitVblank {
-	request_type u32
-	flags        u32
-	sequence     u32
-	signal       u32
-	req          CDrmWaitVblankUnion
+	req CDrmWaitVblankUnion
 }
 
 fn C.drmWaitVBlank(fd int, vbl voidptr) int
@@ -45,10 +42,14 @@ pub const drm_vblank_seq = u32(1)
 // wait_vblank blocks until the next vertical blank on the given DRM fd.
 pub fn wait_vblank(fd int) int {
 	mut vbl := CDrmWaitVblank{
-		request_type: drm_vblank_seq
-		sequence:     1
+		req: CDrmWaitVblankUnion{
+			req: CDrmWaitVblankRequest{
+				typ:      int(drm_vblank_seq)
+				sequence: 1
+			}
+		}
 	}
-	return C.drmWaitVBlank(fd, &vbl)
+	return C.drmWaitVBlank(fd, voidptr(&vbl))
 }
 
 fn C.close(fd int) int

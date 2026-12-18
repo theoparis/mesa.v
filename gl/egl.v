@@ -13,7 +13,7 @@ import time
 
 fn C.dlsym(handle voidptr, symbol &char) voidptr
 fn C.mv_x11_default_visual_id(x_dpy voidptr) i32
-fn C.mv_x11_win_create(x_dpy voidptr, win usize, out_w &i32, out_h &i32) voidptr
+fn C.mv_x11_win_create(x_dpy voidptr, win uint, out_w &i32, out_h &i32) voidptr
 fn C.mv_x11_win_query_size(handle voidptr, out_w &i32, out_h &i32)
 fn C.mv_x11_win_present(handle voidptr, bgra_pixels voidptr, w i32, h i32, pitch u32) i32
 fn C.mv_x11_win_destroy(handle voidptr)
@@ -663,7 +663,7 @@ pub fn mv_egl_create_window_surface(dpy voidptr, config voidptr, win voidptr, at
 	if g_display.x11_display != unsafe { nil } && win != unsafe { nil } {
 		mut xw := i32(0)
 		mut xh := i32(0)
-		x11_win := C.mv_x11_win_create(g_display.x11_display, usize(win), &xw, &xh)
+		x11_win := C.mv_x11_win_create(g_display.x11_display, uint(win), &xw, &xh)
 		if x11_win != unsafe { nil } && xw > 0 && xh > 0 {
 			pitch := ((u32(xw) * 4 + 63) / 64) * 64
 			size := u64(pitch) * u64(xh)

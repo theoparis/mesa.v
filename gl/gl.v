@@ -299,7 +299,7 @@ pub fn mv_gl_clear(mask u32) {
 	// Flush pending 3D draws before BLT/CPU clear so ordering is preserved.
 	gen9.flush_render_batch() or {}
 	if (mask & gl_depth_buffer_bit) != 0 {
-		depth_bo, _ := ensure_draw_depth_buffer(ctx, rt.width, rt.height)
+		depth_bo, _ := unsafe { ensure_draw_depth_buffer(ctx, rt.width, rt.height) }
 		if depth_bo != unsafe { nil } {
 			ff_ready()
 			gen9.clear_depth_buffer(&g_current_display.mgr, depth_bo, f32(g_ff_state.clear_depth)) or {}
@@ -621,19 +621,20 @@ pub fn mv_gl_read_pixels(x i32, y i32, width i32, height i32, format u32, typ u3
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	mut dst_ptr := pixels
-	if ctx.bound_pixel_pack != 0 {
+	dst_ptr := if ctx.bound_pixel_pack != 0 {
 		pbo := ctx.buffers[ctx.bound_pixel_pack] or {
 			set_gl_error(gl_invalid_operation)
 			return
 		}
-		off := usize(pixels)
-		if off < usize(pbo.data.len) {
-			dst_ptr = unsafe { voidptr(&pbo.data[0] + off) }
+		off := uint(pixels)
+		if off < uint(pbo.data.len) {
+			unsafe { voidptr(&pbo.data[0] + off) }
 		} else {
 			set_gl_error(gl_invalid_operation)
 			return
 		}
+	} else {
+		pixels
 	}
 	if dst_ptr == unsafe { nil } {
 		set_gl_error(gl_invalid_value)
@@ -969,8 +970,8 @@ fn upload_tex_rows_rgb_to_rgba_skip(dst voidptr, dst_pitch u32, xoff int, yoff i
 fn resolve_unpack_ptr(ctx &Context, data voidptr) voidptr {
 	if ctx.bound_pixel_unpack != 0 {
 		if pbo := ctx.buffers[ctx.bound_pixel_unpack] {
-			off := usize(data)
-			if off < usize(pbo.data.len) {
+			off := uint(data)
+			if off < uint(pbo.data.len) {
 				return unsafe { voidptr(&pbo.data[0] + off) }
 			}
 		}
@@ -1436,9 +1437,9 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 		} else {
 			ctx.va_vertex_size * 4
 		}
-		off := usize(base)
-		if idx < 0 || off > usize(buf.data.len)
-			|| usize(idx) * usize(stride) + usize(ctx.va_vertex_size * 4) > usize(buf.data.len) - off {
+		off := uint(base)
+		if idx < 0 || off > uint(buf.data.len)
+			|| uint(idx) * uint(stride) + uint(ctx.va_vertex_size * 4) > uint(buf.data.len) - off {
 			return v
 		}
 		base = unsafe { voidptr(&u8(buf.data.data) + off) }
@@ -1561,8 +1562,8 @@ fn submit_draw(mut ctx Context, mode u32, raw &[]GlVertex, stream TriangleStream
 					C.mv_trace(c'    attr%d size=%d type=0x%x stride=%d ptr=%p vbo=%d', ai, int(at.size), at.typ, int(at.stride), at.ptr, int(at.vbo_id))
 					if at.vbo_id != 0 {
 						if bo := ctx.buffers[at.vbo_id] {
-							off := usize(at.ptr)
-							if off + 32 <= usize(bo.data.len) {
+							off := uint(at.ptr)
+							if off + 32 <= uint(bo.data.len) {
 								unsafe {
 									vals := &i16(&bo.data[off])
 									C.mv_trace(c'      data: %d %d %d %d %d %d %d %d %d %d %d %d', vals[0], vals[1], vals[2], vals[3],
@@ -1617,7 +1618,7 @@ fn submit_draw(mut ctx Context, mode u32, raw &[]GlVertex, stream TriangleStream
 		front_cw:        g_ff_state.front_face == 0x0900 // GL_CW
 	}
 	if ctx.depth_test_enabled || g_ff_state.depth_mask {
-		dbo, dpitch := ensure_draw_depth_buffer(ctx, rt.width, rt.height)
+		dbo, dpitch := unsafe { ensure_draw_depth_buffer(ctx, rt.width, rt.height) }
 		if dbo != unsafe { nil } {
 			state.depth_bo = dbo
 			state.depth_pitch = dpitch

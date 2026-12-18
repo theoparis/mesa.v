@@ -1,4 +1,5 @@
 V ?= v
+CC = clang
 BUILD ?= build
 LIBDIR := $(BUILD)/lib
 PREFIX ?= /usr/local
@@ -8,7 +9,14 @@ DESTDIR ?=
 VERSION := $(shell sed -n "s/.*version: '\([^']*\)'.*/\1/p" v.mod)
 DESCRIPTION := $(shell sed -n "s/.*description: '\([^']*\)'.*/\1/p" v.mod)
 PC := $(BUILD)/gl.pc $(BUILD)/egl.pc $(BUILD)/gbm.pc
-VFLAGS ?= -enable-globals -gc none -ownership -d no_segfault_handler
+VBACKEND ?= c
+VFLAGS ?= -cc $(CC) -b $(VBACKEND) -enable-globals -gc none -ownership -d no_segfault_handler
+
+ifeq ($(PROD), 1)
+	VFLAGS += -prod
+else
+	VFLAGS += -cg
+endif
 
 LIB_SRC := $(wildcard drm/*.v intel/gen9/*.v gl/*.v)
 GBM_SRC := $(wildcard gbm/*.v)
@@ -42,7 +50,7 @@ $(LIBDIR)/libgbm.so.1: $(GBM_SRC) gbm/exports.map
 $(LIBDIR)/libmesa_v.so.0: $(LIB_SRC) gl/gl_teximage_shim.c gl/x11_present.c gl/x11_present.h gl/trace_gl.c gl/exports.map
 	@mkdir -p $(LIBDIR)
 	$(CC) -fPIC -O2 -c gl/gl_teximage_shim.c -o $(BUILD)/gl_teximage_shim.o
-	$(V) -cc $(CC) -cflags -O2 $(VFLAGS) -shared -o $(LIBDIR)/libmesa_v.so gl -ldflags '$(CURDIR)/$(BUILD)/gl_teximage_shim.o -Wl,-soname,libmesa_v.so.0 -Wl,--version-script,$(CURDIR)/gl/exports.map'
+	$(V) -cflags -O2 $(VFLAGS) -shared -o $(LIBDIR)/libmesa_v.so gl -ldflags '$(CURDIR)/$(BUILD)/gl_teximage_shim.o -Wl,-soname,libmesa_v.so.0 -Wl,--version-script,$(CURDIR)/gl/exports.map'
 	mv $(LIBDIR)/libmesa_v.so $(LIBDIR)/libmesa_v.so.0
 	ln -sf libmesa_v.so.0 $(LIBDIR)/libGL.so.1
 	ln -sf libGL.so.1 $(LIBDIR)/libGL.so

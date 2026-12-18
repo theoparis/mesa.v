@@ -10,9 +10,6 @@
 #include <EGL/eglext.h>
 #include <glvnd/libeglabi.h>
 
-/* unprototyped call type: arguments follow the caller's real prototype */
-typedef unsigned long (*CallFn)(...);
-
 /* real implementations live in libmesa_v.so, loaded lazily on first use:
  * loading it under glvnd's vendor-discovery pthread_once deadlocks the V
  * runtime constructor */
@@ -95,7 +92,7 @@ static int stub_compare(const void *l, const void *r) {
 }
 
 static int stub_find_index(const char *name) {
-	const char **match = bsearch(name, __EGL_DISPATCH_FUNC_NAMES, __EGL_DISPATCH_COUNT, sizeof(const char *), stub_compare);
+	const char *const *match = bsearch(name, __EGL_DISPATCH_FUNC_NAMES, __EGL_DISPATCH_COUNT, sizeof(const char *), stub_compare);
 	if (match == NULL) {
 		return __EGL_DISPATCH_COUNT;
 	}

@@ -1,6 +1,5 @@
 module gl
 
-import drm
 import intel.gen9
 
 // GL 3.x+ entry points required by sokol_gfx (SOKOL_GLCORE + EGL):
