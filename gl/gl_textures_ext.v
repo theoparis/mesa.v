@@ -5,6 +5,8 @@
 // for completeness only (the upload path never applies it).
 module gl
 
+import intel.gen9
+
 // tex2_-prefixed constants: slice-unique to avoid module-wide collisions.
 const tex2_gl_texture_1d = u32(0x0de0)
 const tex2_gl_texture_3d = u32(0x806f)
@@ -543,8 +545,69 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: back slice 0 with our bound 2D texture
-		mv_gl_tex_image_2d(gl_texture_2d, level, internalformat, width, height, border, format, typ, data)
+	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: allocate all layers contiguously (layer-major)
+		if level != 0 {
+			return
+		}
+		if ctx.bound_texture_2d == 0 {
+			set_gl_error(gl_invalid_operation)
+			return
+		}
+		mut t := ensure_texture(mut ctx, ctx.bound_texture_2d)
+		if t.has_bo {
+			t.bo.wait(gl_wait_timeout_ns) or {}
+			t.bo.unref()
+			t.has_bo = false
+		}
+		// Float/half uploads (e.g. anim lookup tables) have no Gen9 CPU bridge:
+		// accept without allocating so draws fall back to vertex colors.
+		if typ == gl_float || typ == 0x140b || typ == 0x8d61 {
+			t.width = int(width)
+			t.height = int(height)
+			t.layers = int(depth)
+			return
+		}
+		bpp, hw_fmt, hw_scs := tex_format_info(format) or {
+			set_gl_error(gl_invalid_enum)
+			return
+		}
+		pitch := ((u32(width) * bpp + 63) / 64) * 64
+		size := u64(pitch) * u64(height) * u64(depth)
+		bo := g_current_display.mgr.alloc('gl array texture', size, 4096) or {
+			set_gl_error(gl_out_of_memory)
+			return
+		}
+		mapped := bo.map(true) or {
+			bo.unref()
+			set_gl_error(gl_out_of_memory)
+			return
+		}
+		if data != unsafe { nil } {
+			// array data is layer-major: each layer holds `height` rows
+			src_stride := (u64(width) * u64(bpp) + 3) & ~u64(3)
+			layer_size := u64(pitch) * u64(height)
+			unsafe {
+				dst := &u8(mapped)
+				sp := &u8(data)
+				for l in 0 .. int(depth) {
+					for row in 0 .. int(height) {
+						C.memcpy(dst + u64(l) * layer_size + u64(row) * u64(pitch),
+							sp + u64(l) * u64(height) * src_stride + u64(row) * src_stride,
+							u64(width) * u64(bpp))
+					}
+				}
+			}
+		}
+		bo.unmap() or {}
+		t.width = int(width)
+		t.height = int(height)
+		t.layers = int(depth)
+		t.pitch = pitch
+		t.bpp = bpp
+		t.hw_format = hw_fmt
+		t.hw_scs = if hw_fmt == gen9.surface_format_r8 && t.swizzle_a_red { gen9.scs_rrrr } else { hw_scs }
+		t.bo = bo
+		t.has_bo = true
 		return
 	}
 	if target != tex2_gl_texture_3d {
@@ -575,10 +638,32 @@ pub fn mv_gl_tex_sub_image3_d(target u32, level i32, xoffset i32, yoffset i32, z
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: upload slice 0 when zoffset == 0
-		if zoffset == 0 && depth >= 1 {
-			mv_gl_tex_sub_image_2d(gl_texture_2d, level, xoffset, yoffset, width, height, format, typ, data)
+	if target == 0x8c1a { // GL_TEXTURE_2D_ARRAY: upload slice at zoffset
+		if ctx.bound_texture_2d == 0 {
+			return
 		}
+		t := ctx.textures[ctx.bound_texture_2d] or { return }
+		if !t.has_bo || typ != gl_unsigned_byte || level != 0 || zoffset < 0 || zoffset >= t.layers {
+			return
+		}
+		bpp, _, _ := tex_format_info(format) or { return }
+		if xoffset < 0 || yoffset < 0 || xoffset + width > t.width || yoffset + height > t.height {
+			return
+		}
+		layer_base := u64(zoffset) * u64(t.pitch) * u64(t.height)
+		t.bo.wait(gl_wait_timeout_ns) or {}
+		mapped := t.bo.map(true) or { return }
+		if data != unsafe { nil } {
+			src_stride := (u64(width) * u64(bpp) + 3) & ~u64(3)
+			unsafe {
+				dst := &u8(mapped) + layer_base + u64(yoffset) * u64(t.pitch) + u64(xoffset) * u64(bpp)
+				sp := &u8(data)
+				for row in 0 .. int(height) {
+					C.memcpy(dst + u64(row) * u64(t.pitch), sp + u64(row) * src_stride, u64(width) * u64(bpp))
+				}
+			}
+		}
+		t.bo.unmap() or {}
 		return
 	}
 	if target != tex2_gl_texture_3d {

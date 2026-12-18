@@ -43,14 +43,27 @@ mut:
 
 __global g_render_batch = RenderBatch{}
 
-fn (mut rb RenderBatch) hold_bo(b &drm.Buffer) &drm.Buffer {
+// Tracks a BO reference until the batch flush completes. The returned handle is
+// only meaningful as an opaque key for surf_relocs (ptr equality); use
+// release_held_bo to drop it.
+fn (mut rb RenderBatch) hold_bo(b &drm.Buffer) voidptr {
 	b.ref()
 	copy := &drm.Buffer{
 		ptr:  b.ptr
 		size: b.size
 	}
 	rb.held_bos << copy
-	return copy
+	return voidptr(copy)
+}
+
+fn (mut rb RenderBatch) release_held_bo(key voidptr) {
+	for i, hb in rb.held_bos {
+		if voidptr(hb) == key {
+			hb.unref()
+			rb.held_bos.delete(i)
+			return
+		}
+	}
 }
 
 fn (mut rb RenderBatch) reset_resources() {
@@ -182,6 +195,15 @@ fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
 	b.emit(1)
 }
 
+#include "@VMODROOT/gl/trace_gl.h"
+
+fn C.mv_trace_enabled() int
+fn C.mv_trace(fmt &char, ...)
+
+fn trace_cstr(s string) &char {
+	return &char(s.str)
+}
+
 pub fn flush_render_batch() ! {
 	if !g_render_batch.active || g_render_batch.draw_count == 0 {
 		g_render_batch.reset_resources()
@@ -190,6 +212,10 @@ pub fn flush_render_batch() ! {
 	mut rb := &g_render_batch
 	defer {
 		rb.reset_resources()
+	}
+	if C.mv_trace_enabled() != 0 {
+		C.mv_trace(c'flush: draws=%d surf=%d dyn=%d vbo=%d cmd=%d bytes', rb.draw_count,
+			rb.surf_data.len * 4, rb.dyn_data.len * 4, int(rb.vbo_used), rb.batch.words.len * 4)
 	}
 
 	// Unmap VBO pool before submission.
@@ -212,7 +238,11 @@ pub fn flush_render_batch() ! {
 
 	emit_pipe_control(mut rb.batch, pc_cs_stall | pc_render_target_cache_flush | pc_depth_cache_flush | pc_dc_flush_enable)
 	rb.batch.finish()
-	rb.batch.submit()!
+	rb.batch.submit() or {
+		C.mv_trace(c'flush: SUBMIT FAILED: %s', trace_cstr(err.msg()))
+		return err
+	}
+	C.mv_trace(c'flush: submitted ok')
 }
 
 // Enqueue a 3D triangle draw into the deferred render batch.
@@ -276,9 +306,9 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 	}
 	rb.last_rt_ptr = target.ptr
 	has_depth := state.depth_bo != unsafe { nil } && state.depth_pitch > 0
-	mut held_depth := &drm.Buffer(unsafe { nil })
+	mut held_depth_key := voidptr(unsafe { nil })
 	if has_depth {
-		held_depth = rb.hold_bo(state.depth_bo)
+		held_depth_key = rb.hold_bo(state.depth_bo)
 	}
 
 	cache := get_shader_cache(mgr)!
@@ -326,34 +356,40 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 	rb.surf_data << 0
 
 	// Retain BO references until flush so destroyed textures/FBOs stay valid for relocs.
-	rt_held := rb.hold_bo(target)
+	// Reloc targets use the ORIGINAL drm.Buffer (libdrm keeps its own ref while
+	// relocs are alive; the held copies only pin our V-side refs until flush).
+	rt_held_key := rb.hold_bo(target)
 	rb.surf_relocs << Reloc{
 		offset:        surf_base + 32
-		target:        rt_held
+		target:        target
 		target_offset: 0
 		read_domain:   drm.domain_render
 		write_domain:  drm.domain_render
 	}
 	if textured {
-		tex_held := rb.hold_bo(state.tex_bo)
+		tex_held_key := rb.hold_bo(state.tex_bo)
+		_ = tex_held_key
 		rb.surf_relocs << Reloc{
 			offset:        surf_base + 96
-			target:        tex_held
+			target:        state.tex_bo
 			target_offset: 0
 			read_domain:   drm.domain_sampler
 			write_domain:  0
 		}
 	}
 	if masked {
-		mask_held := rb.hold_bo(state.mask_bo)
+		mask_held_key := rb.hold_bo(state.mask_bo)
+		_ = mask_held_key
 		rb.surf_relocs << Reloc{
 			offset:        surf_base + 160
-			target:        mask_held
+			target:        state.mask_bo
 			target_offset: 0
 			read_domain:   drm.domain_sampler
 			write_domain:  0
 		}
 	}
+	_ = rt_held_key
+	_ = held_depth_key
 
 	// Bump-allocate dynamic state (64-byte aligned, 320 bytes).
 	for (rb.dyn_data.len * 4) % 64 != 0 {
@@ -435,7 +471,11 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 
 	emit_raster(mut b, state)
 	emit_wm_depth_stencil(mut b, state, has_depth)
-	emit_depth_buffer(mut b, held_depth, width, height, state.depth_pitch)
+	if has_depth {
+		emit_depth_buffer(mut b, state.depth_bo, width, height, state.depth_pitch)
+	} else {
+		emit_depth_buffer(mut b, unsafe { nil }, width, height, 0)
+	}
 
 	b.emit(h(so_binding_table_pointers_ps, 2))
 	b.emit(bt_off)

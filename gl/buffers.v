@@ -523,6 +523,7 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 	mut pos_slot := 0
 	mut src_slot := 1
 	mut mask_slot := 2
+	mut layer_slot := 2
 	if prog := ctx.programs[ctx.current_program] {
 		if p := prog.attrib_locs['primitive'] {
 			pos_slot = int(p)
@@ -541,6 +542,11 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 		if m := prog.attrib_locs['v_texcoord1'] {
 			mask_slot = int(m)
 		}
+		if l := prog.attrib_locs['a_layer'] {
+			layer_slot = int(l)
+		} else if l := prog.attrib_locs['layer'] {
+			layer_slot = int(l)
+		}
 	}
 	if pos_slot >= 0 && pos_slot < 16 && vao.attribs[pos_slot].enabled {
 		pos = read_attrib_f32(ctx, vao.attribs[pos_slot], idx)
@@ -558,11 +564,18 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 		a2 := read_attrib_f32(ctx, vao.attribs[mask_slot], idx)
 		uv2 = [a2[0], a2[1]]!
 	}
+	mut layer := f32(0)
+	if layer_slot >= 0 && layer_slot < 16 && vao.attribs[layer_slot].enabled {
+		al := read_attrib_f32(ctx, vao.attribs[layer_slot], idx)
+		layer = al[0]
+	}
 	raw_x := pos[0]
 	raw_y := pos[1]
 	// Apply program uniforms (glamor solid fg/source color, fill_pos/glyph_pos UV, v_matrix transform).
 	if prog := ctx.programs[ctx.current_program] {
-		if prog.atlas_dim_inv != 1.0 {
+		atlas_scaled := prog.atlas_dim_inv != 1.0
+		if atlas_scaled {
+			// glamor's glyph shader: glyph_pos = source.xy * ATLAS_DIM_INV
 			uv[0] *= prog.atlas_dim_inv
 			uv[1] *= prog.atlas_dim_inv
 		}
@@ -571,6 +584,7 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 				col = [u.fvals[0], u.fvals[1], u.fvals[2], u.fvals[3]]!
 			}
 		}
+		mut uv_scaled := atlas_scaled
 		if !vao.attribs[1].enabled && prog.fill_size_inv_loc > 0 {
 			mut off_x := f32(0)
 			mut off_y := f32(0)
@@ -583,6 +597,38 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 			if us := prog.uniforms[prog.fill_size_inv_loc] {
 				uv[0] = (off_x + raw_x) * us.fvals[0]
 				uv[1] = (off_y + raw_y) * us.fvals[1]
+				uv_scaled = true
+			}
+		}
+		if !uv_scaled {
+			// Last-resort fallback: shader gives UVs in texel units of the
+			// texture bound to the unit its sampler uniform selects.
+			mut unit := 0
+			if prog.sampler_loc > 0 {
+				if su := prog.uniforms[prog.sampler_loc] {
+					if su.ivals[0] >= 0 && su.ivals[0] < 16 {
+						unit = int(su.ivals[0])
+					}
+				}
+			}
+			if ti := ctx.bound_textures_2d[unit] {
+				if tx := ctx.textures[ti] {
+					if tx.width > 1 && tx.height > 1 {
+						uv[0] = uv[0] / f32(tx.width)
+						uv[1] = uv[1] / f32(tx.height)
+					}
+				}
+			}
+		}
+		_ = uv_scaled
+		if prog.u_size_loc > 0 {
+			if us := prog.uniforms[prog.u_size_loc] {
+				if us.count == 2 && us.fvals[0] > 0 && us.fvals[1] > 0 {
+					// sokol-style pixel-space UI vertex shader:
+					// pos.x = x / u_size.x * 2 - 1; pos.y = 1 - y / u_size.y * 2
+					pos[0] = raw_x / us.fvals[0] * 2.0 - 1.0
+					pos[1] = 1.0 - raw_y / us.fvals[1] * 2.0
+				}
 			}
 		}
 		if prog.offset_loc > 0 {
@@ -624,18 +670,19 @@ fn read_program_vertex(ctx &Context, vao &VertexArrayObject, idx int) GlVertex {
 		}
 	}
 	return GlVertex{
-		x:  pos[0]
-		y:  pos[1]
-		z:  pos[2]
-		w:  pos[3]
-		r:  col[0]
-		g:  col[1]
-		b:  col[2]
-		a:  col[3]
-		u:  uv[0]
-		v:  uv[1]
-		u2: uv2[0]
-		v2: uv2[1]
+		x:     pos[0]
+		y:     pos[1]
+		z:     pos[2]
+		w:     pos[3]
+		r:     col[0]
+		g:     col[1]
+		b:     col[2]
+		a:     col[3]
+		u:     uv[0]
+		v:     uv[1]
+		u2:    uv2[0]
+		v2:    uv2[1]
+		layer: layer
 	}
 }
 
@@ -760,7 +807,11 @@ pub fn mv_gl_draw_elements(mode u32, count i32, typ u32, indices voidptr) {
 			}
 		}
 		if use_prog {
-			raw << read_program_vertex(ctx, vao, vidx)
+			mut vx := read_program_vertex(ctx, vao, vidx)
+			// shaders assign gl_Position.zw = vec2(0,1); attrs are data
+			vx.z = 0.0
+			vx.w = 1.0
+			raw << vx
 		} else {
 			raw << read_va_vertex(ctx, vidx)
 		}

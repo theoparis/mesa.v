@@ -3,6 +3,29 @@ module gl
 import drm
 import intel.gen9
 
+fn C.mv_trace_enabled() int
+fn C.mv_trace(fmt &char, ...)
+
+fn trace_str(s string) &char {
+	return &char(s.str)
+}
+
+// mesa-v is built as a shared library with V's Boehm GC embedded. When it is
+// loaded into a foreign process that runs its own Boehm GC (e.g. a V app like
+// vinecraft), both copies default to the same suspend/restart signals
+// (SIGRTMIN+6/+5), and whichever registers last clobbers the other's
+// stop-the-world handlers -> "Signals delivery fails constantly" aborts in
+// the host app. Pin our copy to private high RT signals via -D defines that
+// gc.c honors (`#ifndef SIG_SUSPEND` / `#ifndef SIG_THR_RESTART`).
+#flag linux -DSIG_SUSPEND=44
+#flag linux -DSIG_THR_RESTART=45
+
+// Boehm in a shared library must never run stop-the-world inside the host
+// process: with automatic collection disabled, our copy only services
+// allocation (bounded after warm-up via the scratch pools below) and leaves
+// the host application's GC fully in charge of the process.
+fn C.GC_disable()
+
 fn C.memcpy(dst voidptr, src voidptr, n u64) voidptr
 
 const gl_no_error = u32(0)
@@ -35,6 +58,7 @@ const gl_blend = u32(0x0be2)
 const gl_scissor_box = u32(0x0c10)
 const gl_scissor_test = u32(0x0c11)
 const gl_texture_cube_map_seamless = u32(0x884f)
+const gl_polygon_offset_fill = u32(0x8037)
 const gl_num_extensions = u32(0x821d)
 const gl_unpack_alignment = u32(0x0cf5)
 const gl_pack_alignment = u32(0x0d05)
@@ -153,6 +177,7 @@ pub fn mv_gl_enable(cap u32) {
 		gl_texture_2d { ctx.texture_2d_enabled = true }
 		gl_depth_test { ctx.depth_test_enabled = true }
 		gl_cull_face { ctx.cull_face_enabled = true }
+		gl_polygon_offset_fill { ctx.polygon_offset_enabled = true }
 		gl_texture_cube_map_seamless, 0x0b70, 0x0b90, 0x0bd0, 0x8037, 0x809d, 0x809e, 0x8642,
 		0x8db9 {
 			// Accept standard 3D caps (FOG/STENCIL_TEST/DITHER/POLYGON_OFFSET_FILL/MULTISAMPLE/SAMPLE_ALPHA_TO_COVERAGE/PROGRAM_POINT_SIZE/FRAMEBUFFER_SRGB/seamless cubemap).
@@ -173,6 +198,7 @@ pub fn mv_gl_disable(cap u32) {
 		gl_texture_2d { ctx.texture_2d_enabled = false }
 		gl_depth_test { ctx.depth_test_enabled = false }
 		gl_cull_face { ctx.cull_face_enabled = false }
+		gl_polygon_offset_fill { ctx.polygon_offset_enabled = false }
 		gl_texture_cube_map_seamless, 0x0b70, 0x0b90, 0x0bd0, 0x8037, 0x809d, 0x809e, 0x8642,
 		0x8db9 {
 		}
@@ -1097,6 +1123,19 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 		set_gl_error(gl_invalid_value)
 		return
 	}
+	// Float/half uploads have no Gen9 CPU-format bridge; accept them without
+	// allocating so draws fall back to vertex colors instead of erroring.
+	if typ == gl_float || typ == 0x140b || typ == 0x8d61 {
+		mut tf := ensure_texture(mut ctx, ctx.bound_texture_2d)
+		if tf.has_bo {
+			tf.bo.wait(gl_wait_timeout_ns) or {}
+			tf.bo.unref()
+			tf.has_bo = false
+		}
+		tf.width = int(width)
+		tf.height = int(height)
+		return
+	}
 	if typ != gl_unsigned_byte && typ != gl_unsigned_int_8_8_8_8_rev {
 		set_gl_error(gl_invalid_enum)
 		return
@@ -1406,12 +1445,81 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 	return v
 }
 
+fn state_textured(ctx &Context) int {
+	if ctx.texture_2d_enabled || (ctx.current_program != 0 && program_uses_texture(ctx)) {
+		return 1
+	}
+	return 0
+}
+
 fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 	if ctx.viewport[2] <= 0 || ctx.viewport[3] <= 0 || g_current_display == unsafe { nil } {
+		C.mv_trace(c'submit: no viewport/display (vp=%d,%d dpy=%p)', ctx.viewport[2], ctx.viewport[3],
+			g_current_display)
 		return
 	}
-	rt := current_draw_target(ctx) or { return }
-	mvp := mul_mat4(ctx.projection, ctx.modelview)
+	rt := current_draw_target(ctx) or {
+		C.mv_trace(c'submit: no draw target (draw_fbo=%d surf=%p)', int(ctx.bound_draw_fbo), g_draw_surface)
+		return
+	}
+	if C.mv_trace_enabled() != 0 {
+		C.mv_trace(c'submit mode=%d verts=%d rt=%dx%d pitch=%d fbo=%d tex=%d blend=%d scissor=%d prog=%d sc=%d,%d,%d,%d vp=%d,%d,%d,%d v0=%.1f,%.1f',
+			int(mode), raw.len, rt.width, rt.height, int(rt.pitch), int(ctx.bound_draw_fbo),
+			int(state_textured(ctx)), int(ctx.blend_enabled), int(ctx.scissor_test_enabled),
+			int(ctx.current_program), ctx.scissor[0], ctx.scissor[1], ctx.scissor[2], ctx.scissor[3],
+			ctx.viewport[0], ctx.viewport[1], ctx.viewport[2], ctx.viewport[3], raw[0].x, raw[0].y)
+		for vi in 0 .. raw.len {
+			rv := raw[vi]
+			C.mv_trace(c'  v%d pos=(%.3f,%.3f) col=(%.2f,%.2f,%.2f,%.2f) uv=(%.4f,%.4f) uv2=(%.4f,%.4f)',
+				vi, rv.x, rv.y, rv.r, rv.g, rv.b, rv.a, rv.u, rv.v, rv.u2, rv.v2)
+		}
+		if pr := ctx.programs[ctx.current_program] {
+			mut fo := [f32(0), 0]!
+			mut fsi := [f32(0), 0]!
+			if pr.fill_offset_loc > 0 {
+				if u := pr.uniforms[pr.fill_offset_loc] {
+					fo = [u.fvals[0], u.fvals[1]]!
+				}
+			}
+			if pr.fill_size_inv_loc > 0 {
+				if u := pr.uniforms[pr.fill_size_inv_loc] {
+					fsi = [u.fvals[0], u.fvals[1]]!
+				}
+			}
+			cur := current_vao(ctx)
+			C.mv_trace(c'  prog%d atlas_inv=%.8f fill_off=(%.1f,%.1f) fill_sz_inv=(%.8f,%.8f) vmat=%d fg=%d sampler=%d mask=%d attr0=%d attr1=%d attr2=%d',
+				int(pr.id), pr.atlas_dim_inv, fo[0], fo[1], fsi[0], fsi[1], int(pr.v_matrix_loc),
+				int(pr.solid_fg_loc), int(pr.sampler_loc), int(pr.mask_sampler_loc),
+				int(cur.attribs[0].enabled), int(cur.attribs[1].enabled), int(cur.attribs[2].enabled))
+			for ai in 0 .. 3 {
+				at := cur.attribs[ai]
+				if at.enabled {
+					C.mv_trace(c'    attr%d size=%d type=0x%x stride=%d ptr=%p vbo=%d', ai, int(at.size), at.typ, int(at.stride), at.ptr, int(at.vbo_id))
+					if at.vbo_id != 0 {
+						if bo := ctx.buffers[at.vbo_id] {
+							off := usize(at.ptr)
+							if off + 32 <= usize(bo.data.len) {
+								unsafe {
+									vals := &i16(&bo.data[off])
+									C.mv_trace(c'      data: %d %d %d %d %d %d %d %d %d %d %d %d', vals[0], vals[1], vals[2], vals[3],
+										vals[4], vals[5], vals[6], vals[7], vals[8], vals[9], vals[10], vals[11])
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// Fixed-function matrix only applies when no program is bound: with a
+	// program, the vertex shader computes gl_Position itself (glamor's
+	// v_matrix), and re-applying the legacy modelview/projection would
+	// transform the vertices twice (varying w -> perspective shear).
+	mvp := if ctx.current_program != 0 { identity_mat4() } else { mul_mat4(ctx.projection, ctx.modelview) }
+	// Fold the array-texture layer into V while converting: our Gen9 kernel
+	// samples plain 2D UVs, and array data is stored layer-major, so
+	// v' = (v + layer) / layers. tex_layers is resolved further below.
+	mut layer_inv := 1.0
 	mut verts := []gen9.Vertex{}
 	if mode == gl_triangles {
 		count := (raw.len / 3) * 3
@@ -1432,9 +1540,12 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 				b:  rv.b
 				a:  rv.a
 				u:  rv.u
-				v:  rv.v
+				v:  (rv.v + rv.layer) * layer_inv
 				u2: rv.u2
 				v2: rv.v2
+			}
+			if C.mv_trace_enabled() != 0 {
+				C.mv_trace(c'  ndc%d (%.3f,%.3f,%.3f,%.3f) uv=(%.4f,%.4f)', i, x, y, z, w, rv.u, rv.v)
 			}
 		}
 	} else if mode == gl_quads {
@@ -1459,7 +1570,7 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 					b:  rv.b
 					a:  rv.a
 					u:  rv.u
-					v:  rv.v
+					v:  (rv.v + rv.layer) * layer_inv
 					u2: rv.u2
 					v2: rv.v2
 				}
@@ -1524,18 +1635,18 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 			}
 		}
 	}
-	tex_id := if ctx.bound_textures_2d[tex_unit] != 0 {
-		ctx.bound_textures_2d[tex_unit]
-	} else {
-		ctx.bound_texture_2d
-	}
+	tex_id := if ctx.bound_textures_2d[tex_unit] != 0 { ctx.bound_textures_2d[tex_unit] } else { ctx.bound_texture_2d }
+	mut tex_layers := 1
 	if use_tex && tex_id != 0 {
 		if t := ctx.textures[tex_id] {
+			tex_layers = if t.layers > 1 { t.layers } else { 1 }
 			if t.has_bo && t.width > 0 && t.height > 0 {
 				state.textured = true
 				state.tex_bo = &t.bo
 				state.tex_width = u32(t.width)
-				state.tex_height = u32(t.height)
+				// Array textures store layers stacked vertically in the BO: the
+				// sampler must see the full stacked height for folded v to work.
+				state.tex_height = u32(t.height) * u32(tex_layers)
 				state.tex_pitch = t.pitch
 				state.tex_format = t.hw_format
 				state.tex_scs = t.hw_scs
@@ -1555,16 +1666,20 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 					state.mask_height = u32(mt.height)
 					state.mask_pitch = mt.pitch
 					state.mask_format = mt.hw_format
-					state.mask_scs = mt.hw_scs
+						state.mask_scs = mt.hw_scs
 					state.mask_linear = mt.mag_linear || mt.min_linear
 					state.mask_clamp = mt.clamp_s
 				}
 			}
 		}
 	}
+	layer_inv = if tex_layers > 1 { 1.0 / f32(tex_layers) } else { 1.0 }
 	gen9.enqueue_triangles_state(&g_current_display.mgr, rt.bo, u32(rt.width), u32(rt.height), rt.pitch, state, verts) or {
+		C.mv_trace(c'submit FAILED: %s', trace_str(err.msg()))
 		set_gl_error(gl_out_of_memory)
+		return
 	}
+	C.mv_trace(c'submit ok: enqueued')
 }
 
 @[export: 'glDrawArrays']
@@ -1588,12 +1703,20 @@ pub fn mv_gl_draw_arrays(mode u32, first i32, count i32) {
 	vao := current_vao(ctx)
 	use_prog := ctx.current_program != 0 && vao.attribs[0].enabled
 	if !use_prog && !ctx.va_vertex_enabled {
+		C.mv_trace(c'drawArrays: no vertex source (prog=%d attr0=%d va=%d)',
+			int(ctx.current_program), int(vao.attribs[0].enabled), int(ctx.va_vertex_enabled))
 		return
 	}
 	mut raw := []GlVertex{cap: int(count)}
 	for i in 0 .. int(count) {
 		if use_prog {
-			raw << read_program_vertex(ctx, vao, int(first) + i)
+			mut vx := read_program_vertex(ctx, vao, int(first) + i)
+			// GLSL programs set gl_Position explicitly; glamor's shaders assign
+			// .xy from v_matrix and .zw = vec2(0,1). Attribute zw are data, not
+			// clip coordinates (a w != 1 would cause a bogus perspective divide).
+			vx.z = 0.0
+			vx.w = 1.0
+			raw << vx
 		} else {
 			raw << read_va_vertex(ctx, int(first) + i)
 		}

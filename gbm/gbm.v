@@ -276,11 +276,21 @@ fn valid_bo(bo voidptr) ?&Bo {
 	return b
 }
 
+// Bits per pixel (gbm_bo_get_bpp returns BITS per Mesa/libgbm semantics).
 fn format_bpp(format u32) u32 {
 	return match format {
 		format_rgb565, format_bgr565 { u32(16) }
 		format_r8 { u32(8) }
 		else { u32(32) }
+	}
+}
+
+// Bytes per pixel used for stride/size math.
+fn format_cpp(format u32) u32 {
+	return match format {
+		format_rgb565, format_bgr565 { u32(2) }
+		format_r8 { u32(1) }
+		else { u32(4) }
 	}
 }
 
@@ -300,8 +310,9 @@ fn ioctl(fd int, request u64, arg voidptr) bool {
 	return C.drmIoctl(fd, request, arg) == 0
 }
 
+@[unsafe]
 fn alloc_gem(dev &Device, width u32, height u32, format u32) &Bo {
-	bpp := format_bpp(format)
+	bpp := format_cpp(format)
 	stride := ((width * bpp + 63) / 64) * 64
 	size := (u64(stride) * u64(height) + 4095) / 4096 * 4096
 	ptr := C.drm_intel_bo_alloc(dev.bufmgr, c'mesa-v-gbm', size, 4096)
@@ -327,6 +338,7 @@ fn alloc_gem(dev &Device, width u32, height u32, format u32) &Bo {
 	return bo
 }
 
+@[unsafe]
 fn import_prime(dev &Device, fd int, width u32, height u32, stride u32, format u32) &Bo {
 	// same uapi struct: fd is the input dma-buf fd, overwritten with the GEM handle
 	mut arg := CPrimeHandleToFd{
@@ -746,6 +758,7 @@ pub fn gbm_surface_create_with_modifiers2(gbm_device voidptr, width u32, height 
 	return voidptr(s)
 }
 
+@[unsafe]
 fn alloc_surface_bo(s &GbmSurface) &Bo {
 	mut bo := alloc_gem(s.device, s.width, s.height, s.format)
 	if bo == unsafe { nil } {

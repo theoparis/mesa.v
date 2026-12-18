@@ -220,7 +220,7 @@ fn skip_ws_and_comments(data []u8, start int) int {
 	return i
 }
 
-fn read_ppm_uint(data []u8, start int, max_allowed int) !(int, int) {
+fn read_ppm_uint(data &[]u8, start int, max_allowed int) !(int, int) {
 	mut i := skip_ws_and_comments(data, start)
 	if i >= data.len || data[i] < `0` || data[i] > `9` {
 		return error('invalid P6 PPM header: expected integer')
@@ -239,7 +239,7 @@ fn read_ppm_uint(data []u8, start int, max_allowed int) !(int, int) {
 	return int(val), i
 }
 
-fn load_ppm(path string) !PpmImage {
+fn load_ppm(path &string) !PpmImage {
 	data := os.read_bytes(path) or {
 		return error('cannot read PPM file `${path}`: ${err}')
 	}

@@ -7,6 +7,8 @@ import intel.gen9
 #include <dlfcn.h>
 #include "@VMODROOT/gl/x11_present.h"
 #flag @VMODROOT/gl/x11_present.c
+#include "@VMODROOT/gl/trace_gl.h"
+#flag @VMODROOT/gl/trace_gl.c
 
 fn C.dlsym(handle voidptr, symbol &char) voidptr
 fn C.mv_x11_default_visual_id(x_dpy voidptr) i32
@@ -192,6 +194,7 @@ pub fn mv_egl_initialize(dpy voidptr, major &i32, minor &i32) u32 {
 			disp.initialized = true
 		}
 	}
+	disp.init_count++
 	if major != unsafe { nil } {
 		unsafe {
 			*major = 1
@@ -211,6 +214,13 @@ pub fn mv_egl_terminate(dpy voidptr) u32 {
 		set_egl_error(egl_bad_display)
 		return egl_false
 	}
+	if g_display.init_count > 1 {
+		// Another user (glamor on a surviving screen, GLX) still owns the
+		// display; keep the bufmgr and every live EGLImage/texture/FBO valid.
+		g_display.init_count--
+		return egl_true
+	}
+	g_display.init_count = 0
 	if g_current_display == g_display {
 		g_current_display = &Display(unsafe { nil })
 		g_current_context = &Context(unsafe { nil })

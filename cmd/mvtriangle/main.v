@@ -129,7 +129,9 @@ fn run() ! {
 	C.glEnd()
 	C.glFinish()
 
-	mut pixels := []u8{len: fb_width * fb_height * 4}
+	//所有权 is held by this function and never transferred; take an owned copy so
+	// -ownership moves are satisfied by the pass-by-reference helpers below.
+	mut pixels := unsafe { []u8{len: fb_width * fb_height * 4} }
 	C.glReadPixels(0, 0, fb_width, fb_height, gl_rgba, gl_unsigned_byte, pixels.data)
 	err := C.glGetError()
 	require(err == gl_no_error, 'GL error ${hex(err)}')!

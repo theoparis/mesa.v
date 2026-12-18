@@ -131,6 +131,7 @@ pub fn mv_gl_gen_framebuffers(n i32, framebuffers &u32) {
 	}
 }
 
+@[unsafe]
 fn ensure_draw_depth_buffer(ctx &Context, width int, height int) (&drm.Buffer, u32) {
 	if g_current_display == unsafe { nil } || width <= 0 || height <= 0 {
 		return unsafe { nil }, 0

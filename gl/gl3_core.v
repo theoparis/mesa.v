@@ -1,5 +1,6 @@
 module gl
 
+import drm
 import intel.gen9
 
 // GL 3.x+ entry points required by sokol_gfx (SOKOL_GLCORE + EGL):
@@ -20,7 +21,10 @@ const gl_extension_list = [
 	c'GL_ARB_map_buffer_range',
 	c'GL_ARB_texture_swizzle',
 	c'GL_ARB_sampler_objects',
-	c'GL_ARB_instanced_arrays',
+	// GL_ARB_instanced_arrays is deliberately NOT advertised: glamor would
+	// then emit gl_VertexID-driven instanced draws that require executing the
+	// app's GLSL. Without it, glamor falls back to its GL_QUADS path
+	// (glamor.c: "if glsl >= 130 && !instanced_arrays -> glsl_version = 120").
 	c'GL_ARB_framebuffer_sRGB',
 ]
 
@@ -169,6 +173,7 @@ pub fn mv_gl_clear_bufferfi(buffer u32, drawbuffer i32, depth f32, stencil i32) 
 	mv_gl_clear_depth(f64(depth))
 	mv_gl_clear(gl_depth_buffer_bit)
 }
+
 
 @[export: 'glGenSamplers']
 pub fn mv_gl_gen_samplers(n i32, samplers &u32) {

@@ -10,6 +10,11 @@ struct Config {}
 struct Display {
 mut:
 	initialized bool
+	// Number of outstanding eglInitialize calls on this process-wide display.
+	// Several users in one process (glamor on multiple screens, GLX, clients)
+	// each eglInitialize the same display; eglTerminate only releases the
+	// bufmgr once the last one is gone.
+	init_count  int
 	fd          int
 	owns_fd     bool
 	kms         &drm.KmsDisplay = unsafe { nil }
@@ -48,10 +53,11 @@ fn (s &Surface) active_buffer() &drm.Buffer {
 @[heap]
 struct Texture {
 mut:
-	id            u32
-	width         int
-	height        int
-	pitch         u32
+	id         u32
+	width      int
+	height     int
+	layers     int
+	pitch      u32
 	bpp           u32
 	hw_format     u32
 	hw_scs        u32
@@ -66,18 +72,19 @@ mut:
 
 struct GlVertex {
 pub mut:
-	x  f32
-	y  f32
-	z  f32
-	w  f32
-	r  f32
-	g  f32
-	b  f32
-	a  f32
-	u  f32
-	v  f32
-	u2 f32
-	v2 f32
+	x     f32
+	y     f32
+	z     f32
+	w     f32
+	r     f32
+	g     f32
+	b     f32
+	a     f32
+	u     f32
+	v     f32
+	u2    f32
+	v2    f32
+	layer f32
 }
 
 fn identity_mat4() [16]f32 {
@@ -186,6 +193,8 @@ mut:
 	mask_sampler_loc  i32 = -1
 	vp_matrix_loc     i32 = -1
 	offset_loc        i32 = -1
+	u_size_loc        i32 = -1
+	tex_sampler_loc   i32 = -1
 	uses_mask         bool
 	atlas_dim_inv     f32 = 1.0
 }
@@ -223,6 +232,7 @@ mut:
 	blend_dst_alpha      u32
 	depth_test_enabled   bool
 	cull_face_enabled    bool
+	polygon_offset_enabled bool
 	texture_2d_enabled   bool
 	active_tex_unit      int
 	bound_textures_2d    [16]u32

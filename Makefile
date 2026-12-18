@@ -9,7 +9,7 @@ DESTDIR ?=
 VERSION := $(shell sed -n "s/.*version: '\([^']*\)'.*/\1/p" v.mod)
 DESCRIPTION := $(shell sed -n "s/.*description: '\([^']*\)'.*/\1/p" v.mod)
 PC := $(BUILD)/gl.pc $(BUILD)/egl.pc $(BUILD)/gbm.pc
-VFLAGS ?= -enable-globals
+VFLAGS ?= -enable-globals -gc none -ownership -d no_segfault_handler
 
 LIB_SRC := $(wildcard drm/*.v intel/gen9/*.v gl/*.v)
 GBM_SRC := $(wildcard gbm/*.v)
@@ -40,7 +40,7 @@ $(LIBDIR)/libgbm.so.1: $(GBM_SRC) gbm/exports.map
 	mv $(LIBDIR)/libgbm.so $(LIBDIR)/libgbm.so.1
 	ln -sf libgbm.so.1 $(LIBDIR)/libgbm.so
 
-$(LIBDIR)/libmesa_v.so.0: $(LIB_SRC) gl/gl_teximage_shim.c gl/x11_present.c gl/x11_present.h gl/exports.map
+$(LIBDIR)/libmesa_v.so.0: $(LIB_SRC) gl/gl_teximage_shim.c gl/x11_present.c gl/x11_present.h gl/trace_gl.c gl/exports.map
 	@mkdir -p $(LIBDIR)
 	$(CC) -fPIC -O2 -c gl/gl_teximage_shim.c -o $(BUILD)/gl_teximage_shim.o
 	$(V) $(VFLAGS) -shared -o $(LIBDIR)/libmesa_v.so gl -ldflags '$(CURDIR)/$(BUILD)/gl_teximage_shim.o -Wl,-soname,libmesa_v.so.0 -Wl,--version-script,$(CURDIR)/gl/exports.map'
@@ -136,7 +136,9 @@ remote-test: remote-probe remote-gl remote-triangle remote-textest
 
 KHRDIR := $(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)/KHR
 
-install: all gbm
+# Only the shippable artifacts; the test tools (`all`) must never be able to
+# block a driver install (e.g. when an upstream V change breaks one of them).
+install: lib gbm
 	$(MAKE) --no-print-directory gl.pc egl.pc gbm.pc
 	install -d $(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR) $(DESTDIR)$(PREFIX)/$(INSTALL_LIBDIR)/pkgconfig \
 		$(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)/GL $(DESTDIR)$(PREFIX)/$(INSTALL_INCDIR)/EGL $(KHRDIR)

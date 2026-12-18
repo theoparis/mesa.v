@@ -156,6 +156,8 @@ pub fn mv_gl_create_program() u32 {
 		mask_sampler_loc:  -1
 		vp_matrix_loc:     -1
 		offset_loc:        -1
+		u_size_loc:        -1
+		tex_sampler_loc:   -1
 		atlas_dim_inv:     1.0
 	}
 	return id
@@ -251,9 +253,16 @@ pub fn mv_gl_link_program(program u32) {
 			vs_src = vs.source
 		}
 	}
+	mut fs_src2 := prog.fs_src
+	if fs := ctx.shaders[prog.fs_id] {
+		if fs.source.len > 0 {
+			fs_src2 = fs.source
+		}
+	}
 	prog.atlas_dim_inv = 1.0
-	if idx := vs_src.index('#define ATLAS_DIM_INV ') {
-		rest := vs_src[idx + 22..].trim_left(' \t')
+	src_for_atlas := if vs_src.contains('ATLAS_DIM_INV') { vs_src } else { fs_src2 }
+	if idx := src_for_atlas.index('#define ATLAS_DIM_INV ') {
+		rest := src_for_atlas[idx + 22..].trim_left(' \t')
 		mut end := 0
 		for end < rest.len && rest[end] != `\n` && rest[end] != `\r` && rest[end] != ` ` && rest[end] != `\t` {
 			end++
@@ -373,6 +382,15 @@ pub fn mv_gl_get_uniform_location(program u32, name &char) i32 {
 	}
 	if n == 'u_offset' || n == 'offset' {
 		prog.offset_loc = loc
+	}
+	if n == 'u_size' {
+		prog.u_size_loc = loc
+	}
+	if n == 'tex' || n == 'u_tex' || n == 'texture' {
+		prog.tex_sampler_loc = loc
+		if prog.sampler_loc < 0 {
+			prog.sampler_loc = loc
+		}
 	}
 	return loc
 }
