@@ -941,6 +941,16 @@ pub fn mv_gl_map_grid2f(un i32, u1 f32, u2 f32, vn i32, v1 f32, v2 f32) {
 	mv_gl_map_grid2d(un, f64(u1), f64(u2), vn, f64(v1), f64(v2))
 }
 
+@[export: 'glEvalCoord1f']
+pub fn mv_gl_eval_coord1f(u f32) {
+	cap_eval_coord1(f64(u))
+}
+
+@[export: 'glEvalCoord2f']
+pub fn mv_gl_eval_coord2f(u f32, v f32) {
+	cap_eval_coord2(f64(u), f64(v))
+}
+
 @[export: 'glEvalCoord1dv']
 pub fn mv_gl_eval_coord1dv(u &f64) {
 	if u == unsafe { nil } {

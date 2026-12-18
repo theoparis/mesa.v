@@ -1,5 +1,7 @@
 module gl
 
+import strconv
+
 // Shader & Program object API (GL 2.0 / GLSL 1.20 subset).
 // Tracks shader source, compile/link status, attribute bindings, and uniform
 // state. Programs drive the Gen9 fixed-function/textured EU kernels via
@@ -154,6 +156,10 @@ pub fn mv_gl_create_program() u32 {
 		fill_size_inv_loc: -1
 		sampler_loc:       -1
 		mask_sampler_loc:  -1
+		vp_matrix_loc:     -1
+		offset_loc:        -1
+		u_size_loc:        -1
+		tex_sampler_loc:   -1
 		atlas_dim_inv:     1.0
 	}
 	return id
@@ -219,6 +225,61 @@ pub fn mv_gl_bind_attrib_location(program u32, index u32, name &char) {
 	prog.attrib_locs[unsafe { cstring_to_vstring(name) }] = index
 }
 
+struct AlphaCutout {
+	uniform   string
+	component int
+	literal   f32
+}
+
+// Recognize the fixed texture path's supported discard form:
+// vec4 sampled = texture(...); if (sampled.a < cutoff) discard;
+// The Gen9 alpha test sees the fixed kernel's (sample alpha * vertex alpha).
+// This equals sampled alpha for opaque vertex tints.
+fn parse_alpha_cutout(src &string) AlphaCutout {
+	if !src.contains('discard') {
+		return AlphaCutout{}
+	}
+	code := src.fields().join('')
+	for statement in code.split(';') {
+		if !statement.ends_with('discard') {
+			continue
+		}
+		start := statement.last_index('if(') or { continue }
+		end := statement.index_after(')', start + 3) or { continue }
+		tail := statement[end + 1..]
+		if tail != 'discard' && tail != '{discard' {
+			continue
+		}
+		left, right := statement[start + 3..end].split_once('<') or { continue }
+		if !left.ends_with('.a') || !code.contains('vec4${left[..left.len - 2]}=texture(') {
+			continue
+		}
+		if value := strconv.atof64(right) {
+			return AlphaCutout{ literal: f32(value) }
+		}
+		if name, swizzle := right.split_once('.') {
+			if swizzle.len == 1 && code.contains('uniformvec4${name};') {
+				if component := 'xyzw'.index(swizzle) {
+					return AlphaCutout{ uniform: name, component: component }
+				}
+			}
+		} else if code.contains('uniformfloat${right};') {
+			return AlphaCutout{ uniform: right }
+		}
+	}
+	return AlphaCutout{}
+}
+
+fn (prog &ProgramObject) cutout_ref() f32 {
+	cutout := &prog.alpha_cutout
+	if cutout.uniform.len == 0 {
+		return cutout.literal
+	}
+	loc := prog.uniform_locs[cutout.uniform] or { return 0 }
+	value := prog.uniforms[loc] or { return 0 }
+	return value.fvals[cutout.component]
+}
+
 @[export: 'glLinkProgram']
 pub fn mv_gl_link_program(program u32) {
 	mut ctx := current_gl_context()
@@ -239,8 +300,22 @@ pub fn mv_gl_link_program(program u32) {
 	// Only treat a program as textured if the fragment shader actually declares
 	// a sampler2D uniform; glamor's GLSL 1.20 header includes `#define texture texture2D`
 	// even on solid-fill shaders.
-	if fs_src.contains('sampler2D') {
-		prog.uses_texture = true
+	prog.uses_texture = fs_src.contains('sampler2D')
+	prog.alpha_cutout = parse_alpha_cutout(&fs_src)
+	// The fixed texture kernel can sample one source. Prefer the array
+	// sampler over auxiliary 2D lookups (e.g. animation metadata).
+	prog.array_sampler = ''
+	for statement in fs_src.split(';') {
+		words := statement.fields()
+		for i in 1 .. words.len - 1 {
+			if words[i - 1] == 'uniform' && words[i] == 'sampler2DArray' {
+				prog.array_sampler = words[i + 1]
+				break
+			}
+		}
+		if prog.array_sampler.len != 0 {
+			break
+		}
 	}
 	prog.uses_mask = fs_src.contains('mask_sampler') && fs_src.contains('source_sampler')
 	mut vs_src := prog.vs_src
@@ -249,9 +324,16 @@ pub fn mv_gl_link_program(program u32) {
 			vs_src = vs.source
 		}
 	}
+	mut fs_src2 := prog.fs_src
+	if fs := ctx.shaders[prog.fs_id] {
+		if fs.source.len > 0 {
+			fs_src2 = fs.source
+		}
+	}
 	prog.atlas_dim_inv = 1.0
-	if idx := vs_src.index('#define ATLAS_DIM_INV ') {
-		rest := vs_src[idx + 22..].trim_left(' \t')
+	src_for_atlas := if vs_src.contains('ATLAS_DIM_INV') { vs_src } else { fs_src2 }
+	if idx := src_for_atlas.index('#define ATLAS_DIM_INV ') {
+		rest := src_for_atlas[idx + 22..].trim_left(' \t')
 		mut end := 0
 		for end < rest.len && rest[end] != `\n` && rest[end] != `\r` && rest[end] != ` ` && rest[end] != `\t` {
 			end++
@@ -357,12 +439,28 @@ pub fn mv_gl_get_uniform_location(program u32, name &char) i32 {
 	if n == 'fill_size_inv' {
 		prog.fill_size_inv_loc = loc
 	}
-	if n == 'sampler' || n == 'source_sampler' || n == 'atlas' {
+	if n == prog.array_sampler || (prog.array_sampler.len == 0
+		&& (n == 'sampler' || n == 'source_sampler' || n == 'atlas')) {
 		prog.sampler_loc = loc
 	}
 	if n == 'mask_sampler' {
 		prog.mask_sampler_loc = loc
-		if prog.sampler_loc < 0 {
+		if prog.sampler_loc < 0 && prog.array_sampler.len == 0 {
+			prog.sampler_loc = loc
+		}
+	}
+	if n == 'u_vp' || n == 'vp' || n == 'mvp' || n == 'u_mvp' || n == 'proj' {
+		prog.vp_matrix_loc = loc
+	}
+	if n == 'u_offset' || n == 'offset' {
+		prog.offset_loc = loc
+	}
+	if n == 'u_size' {
+		prog.u_size_loc = loc
+	}
+	if n == 'tex' || n == 'u_tex' || n == 'texture' {
+		prog.tex_sampler_loc = loc
+		if prog.sampler_loc < 0 && prog.array_sampler.len == 0 {
 			prog.sampler_loc = loc
 		}
 	}

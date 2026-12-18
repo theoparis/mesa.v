@@ -309,7 +309,9 @@ fn run() ! {
 	err := C.glGetError()
 	require(err == gl_no_error, 'GL error ${hex(err)}')!
 
-	mut pixels := []u8{len: fb_width * fb_height * 4}
+	// Owned here, never moved: unsafe slice keeps -ownership happy with the
+	// by-reference require_pixel helper.
+	mut pixels := unsafe { []u8{len: fb_width * fb_height * 4} }
 	C.glReadPixels(0, 0, fb_width, fb_height, gl_rgba, gl_unsigned_byte, pixels.data)
 
 	// Verify background, ortho quad, 3D scissor, alpha blend, RGBA texture.

@@ -11,6 +11,47 @@ import os
 // allocation and execbuffer transport. All command encoding and device logic
 // lives in V.
 fn C.open(path &char, flags int) int
+
+// Mirrors drmVBlank in xf86drm.h (LP64: enum is int, long is i64).
+struct CDrmWaitVblankRequest {
+	typ      int
+	sequence u32
+	signal   u64
+}
+
+struct CDrmWaitVblankReply {
+	typ       int
+	sequence  u32
+	tval_sec  i64
+	tval_usec i64
+}
+
+union CDrmWaitVblankUnion {
+	req CDrmWaitVblankRequest
+	rep CDrmWaitVblankReply
+}
+
+struct CDrmWaitVblank {
+	req CDrmWaitVblankUnion
+}
+
+fn C.drmWaitVBlank(fd int, vbl voidptr) int
+
+pub const drm_vblank_seq = u32(1)
+
+// wait_vblank blocks until the next vertical blank on the given DRM fd.
+pub fn wait_vblank(fd int) int {
+	mut vbl := CDrmWaitVblank{
+		req: CDrmWaitVblankUnion{
+			req: CDrmWaitVblankRequest{
+				typ:      int(drm_vblank_seq)
+				sequence: 1
+			}
+		}
+	}
+	return C.drmWaitVBlank(fd, voidptr(&vbl))
+}
+
 fn C.close(fd int) int
 fn C.memcpy(dst voidptr, src voidptr, n u64) voidptr
 
@@ -28,6 +69,8 @@ fn C.drm_intel_bufmgr_gem_init(fd int, batch_size int) voidptr
 fn C.drm_intel_bufmgr_gem_enable_reuse(bufmgr voidptr)
 fn C.drm_intel_bufmgr_destroy(bufmgr voidptr)
 fn C.drm_intel_bo_alloc(bufmgr voidptr, name &char, size u64, alignment u32) voidptr
+fn C.drm_intel_bo_alloc_tiled(bufmgr voidptr, name &char, x int, y int, cpp int, tiling_mode &u32, pitch &u64, flags u64) voidptr
+fn C.drm_intel_bo_get_tiling(bo voidptr, tiling_mode &u32, swizzle_mode &u32) int
 fn C.drm_intel_bo_gem_create_from_prime(bufmgr voidptr, prime_fd int, size int) voidptr
 fn C.drm_intel_bo_gem_export_to_prime(bo voidptr, prime_fd &int) int
 fn C.drm_intel_bo_reference(bo voidptr)
@@ -102,12 +145,30 @@ pub mut:
 	size u64
 }
 
+pub const tiling_none = u32(0)
+pub const tiling_x = u32(1)
+pub const tiling_y = u32(2)
+
 pub fn (m &Bufmgr) alloc(name string, size u64, alignment u32) !Buffer {
 	ptr := C.drm_intel_bo_alloc(m.ptr, &char(name.str), size, alignment)
 	if ptr == unsafe { nil } {
 		return error('drm: cannot allocate ${size} byte buffer `${name}`')
 	}
 	return Buffer{ ptr: ptr, size: size }
+}
+
+pub fn (m &Bufmgr) alloc_tiled(name string, width int, height int, cpp int, tiling u32) !(Buffer, u32) {
+	mut mode := tiling
+	mut pitch := u64(0)
+	ptr := C.drm_intel_bo_alloc_tiled(m.ptr, &char(name.str), width, height, cpp, &mode, &pitch, 0)
+	if ptr == unsafe { nil } {
+		return error('drm: cannot allocate tiled ${width}x${height} buffer `${name}`')
+	}
+	real_size := unsafe { (&BoHeader(ptr)).size }
+	return Buffer{
+		ptr:  ptr
+		size: if real_size > 0 { real_size } else { pitch * u64(height) }
+	}, u32(pitch)
 }
 
 pub fn (b &Buffer) handle() int {

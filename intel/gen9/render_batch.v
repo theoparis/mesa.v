@@ -24,33 +24,31 @@ struct PendingReloc {
 
 struct RenderBatch {
 mut:
-	active      bool
-	mgr_ptr     voidptr
-	mgr         &drm.Bufmgr = unsafe { nil }
-	batch       Batch
-	surf_buf    drm.Buffer
-	surf_data   []u32
-	surf_relocs []Reloc
-	dyn_buf     drm.Buffer
-	dyn_data    []u32
-	vbo_buf     drm.Buffer
-	vbo_ptr     voidptr
-	vbo_used    u64
-	held_bos    []&drm.Buffer // heap-allocated refs kept alive until flush completes
-	draw_count  int
-	last_rt_ptr voidptr
+	active       bool
+	mgr_ptr      voidptr
+	mgr          &drm.Bufmgr = unsafe { nil }
+	batch        Batch
+	surf_buf     drm.Buffer
+	surf_data    []u32
+	surf_relocs  []Reloc
+	dyn_buf      drm.Buffer
+	dyn_data     []u32
+	vbo_buf      drm.Buffer
+	vbo_ptr      voidptr
+	vbo_used     u64
+	vbo_capacity u64
+	held_bos     []drm.Buffer
+	draw_count   int
+	last_rt_ptr  voidptr
 }
 
 __global g_render_batch = RenderBatch{}
 
-fn (mut rb RenderBatch) hold_bo(b &drm.Buffer) &drm.Buffer {
+// Keep the underlying BO alive through submission without allocating a
+// separate heap object for each binding.
+fn (mut rb RenderBatch) hold_bo(b &drm.Buffer) {
 	b.ref()
-	copy := &drm.Buffer{
-		ptr:  b.ptr
-		size: b.size
-	}
-	rb.held_bos << copy
-	return copy
+	rb.held_bos << *b
 }
 
 fn (mut rb RenderBatch) reset_resources() {
@@ -58,6 +56,8 @@ fn (mut rb RenderBatch) reset_resources() {
 		return
 	}
 	rb.batch.release()
+	rb.batch.words.clear()
+	rb.batch.relocs.clear()
 	if rb.vbo_ptr != unsafe { nil } {
 		rb.vbo_buf.unmap() or {}
 		rb.vbo_ptr = unsafe { nil }
@@ -78,7 +78,7 @@ fn (mut rb RenderBatch) reset_resources() {
 	rb.active = false
 }
 
-fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
+fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr, vbo_size u64) ! {
 	cache := get_shader_cache(mgr)!
 	cmd_buf := mgr.alloc('mesa-v 3d batch', batch_cmd_size, 64)!
 	surf_buf := mgr.alloc('mesa-v surf pool', batch_pool_surf_size, 4096) or {
@@ -90,7 +90,7 @@ fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
 		surf_buf.unref()
 		return err
 	}
-	vbo_buf := mgr.alloc('mesa-v vbo pool', batch_pool_vbo_size, 64) or {
+	vbo_buf := mgr.alloc('mesa-v vbo pool', vbo_size, 64) or {
 		cmd_buf.unref()
 		surf_buf.unref()
 		dyn_buf.unref()
@@ -104,21 +104,15 @@ fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
 		return err
 	}
 
-	rb.batch = Batch{
-		buffer: cmd_buf
-		words:  []u32{cap: 1024}
-		relocs: []Reloc{cap: 64}
-		ring:   drm.exec_render
-	}
+	// reset_resources clears the CPU staging arrays, retaining their capacity.
+	rb.batch.buffer = cmd_buf
+	rb.batch.ring = drm.exec_render
 	rb.surf_buf = surf_buf
-	rb.surf_data = []u32{cap: 1024}
-	rb.surf_relocs = []Reloc{cap: 64}
 	rb.dyn_buf = dyn_buf
-	rb.dyn_data = []u32{cap: 1024}
 	rb.vbo_buf = vbo_buf
 	rb.vbo_ptr = vbo_ptr
 	rb.vbo_used = 0
-	rb.held_bos = []&drm.Buffer{cap: 16}
+	rb.vbo_capacity = vbo_size
 	rb.draw_count = 0
 	rb.last_rt_ptr = unsafe { nil }
 	rb.mgr_ptr = mgr.ptr
@@ -169,14 +163,10 @@ fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
 	b.emit((u32(1) << 1) | (u32(1) << 10))
 	b.emit(0)
 	b.emit(0)
-	b.emit(h(so_raster, 5))
-	b.emit(u32(1) << 16) // cull mode NONE
-	b.emit(0)
-	b.emit(0)
-	b.emit(0)
 	b.emit(h(so_wm, 2))
 	b.emit((u32(1) << 31) | (u32(1) << 11))
-	b.emit(h(so_wm_depth_stencil, 4))
+	b.emit(h(so_wm_hz_op, 5))
+	b.emit(0)
 	b.emit(0)
 	b.emit(0)
 	b.emit(0)
@@ -184,11 +174,15 @@ fn (mut rb RenderBatch) begin(mgr &drm.Bufmgr) ! {
 	b.emit(0)
 	b.emit(h(so_sample_mask, 2))
 	b.emit(1)
-	b.emit(h(so_depth_buffer, 8))
-	b.emit(u32(7) << 29) // SURFTYPE_NULL
-	for _ in 0 .. 6 {
-		b.emit(0)
-	}
+}
+
+#include "@VMODROOT/gl/trace_gl.h"
+
+fn C.mv_trace_enabled() int
+fn C.mv_trace(fmt &char, ...)
+
+fn trace_cstr(s string) &char {
+	return &char(s.str)
 }
 
 pub fn flush_render_batch() ! {
@@ -199,6 +193,10 @@ pub fn flush_render_batch() ! {
 	mut rb := &g_render_batch
 	defer {
 		rb.reset_resources()
+	}
+	if C.mv_trace_enabled() != 0 {
+		C.mv_trace(c'flush: draws=%d surf=%d dyn=%d vbo=%d cmd=%d bytes', rb.draw_count,
+			rb.surf_data.len * 4, rb.dyn_data.len * 4, int(rb.vbo_used), rb.batch.words.len * 4)
 	}
 
 	// Unmap VBO pool before submission.
@@ -219,30 +217,53 @@ pub fn flush_render_batch() ! {
 		rb.dyn_buf.write(rb.dyn_data.data, u64(rb.dyn_data.len * 4))!
 	}
 
-	emit_pipe_control(mut rb.batch, pc_cs_stall | pc_render_target_cache_flush | pc_dc_flush_enable)
+	emit_pipe_control(mut rb.batch, pc_cs_stall | pc_render_target_cache_flush | pc_depth_cache_flush | pc_dc_flush_enable)
 	rb.batch.finish()
-	rb.batch.submit()!
+	rb.batch.submit() or {
+		C.mv_trace(c'flush: SUBMIT FAILED: %s', trace_cstr(err.msg()))
+		return err
+	}
+	C.mv_trace(c'flush: submitted ok')
 }
 
-// Enqueue a 3D triangle draw into the deferred render batch.
-pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32, pitch u32, state DrawState, vertices []Vertex) ! {
+// reserve_batch_space makes sure the batch is active with room for a draw of
+// `count` vertices, flushing/starting as needed. Returns the mapped VBO
+// pointer where the caller writes its vertices (12 f32 per vertex).
+pub fn reserve_batch_space(mgr &drm.Bufmgr, target &drm.Buffer, count int, textured bool, tex_ptr voidptr, masked bool, mask_ptr voidptr) !voidptr {
+	_ = target
+	vbo_bytes := u64(count) * 48
+	mut rb := &g_render_batch
+	need_flush := rb.active && (rb.mgr_ptr != mgr.ptr
+		|| u64((rb.surf_data.len + 64) * 4) > batch_pool_surf_size
+		|| u64((rb.dyn_data.len + 96) * 4) > batch_pool_dyn_size
+		|| rb.vbo_used + vbo_bytes > rb.vbo_capacity
+		|| u64((rb.batch.words.len + 128) * 4) > batch_cmd_size
+		|| (textured && tex_ptr == rb.last_rt_ptr)
+		|| (masked && mask_ptr == rb.last_rt_ptr))
+	if need_flush {
+		flush_render_batch()!
+	}
+	if !rb.active {
+		// Size the pool to the draw so large meshes never write past its end.
+		pool := if vbo_bytes > batch_pool_vbo_size { vbo_bytes } else { batch_pool_vbo_size }
+		rb.begin(mgr, pool)!
+	}
+	return unsafe { voidptr(&u8(rb.vbo_ptr) + rb.vbo_used) }
+}
+
+// Enqueue a 3D triangle draw whose vertices were already written into the
+// batch VBO pool by the caller (after reserve_batch_space).
+pub fn enqueue_triangles_prepared(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32, pitch u32, state DrawState, count int) ! {
 	if width == 0 || height == 0 {
 		return error('gen9: invalid target size')
 	}
 	if state.viewport[2] <= 0 || state.viewport[3] <= 0 {
 		return error('gen9: empty viewport')
 	}
-	count := (vertices.len / 3) * 3
 	if count < 3 {
 		return error('gen9: triangle draw needs at least 3 vertices')
 	}
 	vbo_bytes := u64(count) * 48
-	// Very large single draws (> 1 MiB vertices) fall back to immediate path.
-	if vbo_bytes > batch_pool_vbo_size {
-		flush_render_batch()!
-		draw_triangles_state(mgr, target, width, height, pitch, state, vertices)!
-		return
-	}
 
 	textured := state.textured && state.tex_bo != unsafe { nil } && state.tex_width > 0 && state.tex_height > 0
 	masked := textured && state.masked && state.mask_bo != unsafe { nil } && state.mask_width > 0 && state.mask_height > 0
@@ -262,32 +283,24 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 		sc_max_y = sy1
 	}
 
-	// Flush if bufmgr changed, or if any pool would overflow, or if sampling
-	// from the current render target (need RT cache flush + texture invalidate).
+	// Reservation already performed all flushes before the caller wrote vertices.
 	mut rb := &g_render_batch
-	need_flush := rb.active && (rb.mgr_ptr != mgr.ptr
-		|| u64((rb.surf_data.len + 64) * 4) > batch_pool_surf_size
-		|| u64((rb.dyn_data.len + 96) * 4) > batch_pool_dyn_size
-		|| rb.vbo_used + vbo_bytes > batch_pool_vbo_size
-		|| u64((rb.batch.words.len + 128) * 4) > batch_cmd_size
-		|| (textured && state.tex_bo.ptr == rb.last_rt_ptr)
-		|| (masked && state.mask_bo.ptr == rb.last_rt_ptr))
-	if need_flush {
-		flush_render_batch()!
-	}
-	if !rb.active {
-		rb.begin(mgr)!
-	}
 
-	// If switching render targets inside the same batch, flush RT cache between them.
-	if rb.draw_count > 0 && rb.last_rt_ptr != target.ptr {
-		emit_pipe_control(mut rb.batch, pc_cs_stall | pc_render_target_cache_flush | pc_dc_flush_enable | pc_texture_cache_invalidate)
+	// Flush RT + depth caches between draws when switching targets or depth state.
+	if rb.draw_count > 0 {
+		emit_pipe_control(mut rb.batch, pc_cs_stall | pc_depth_cache_flush | pc_render_target_cache_flush | pc_dc_flush_enable | pc_texture_cache_invalidate)
 	}
 	rb.last_rt_ptr = target.ptr
+	has_depth := state.depth_bo != unsafe { nil } && state.depth_pitch > 0
+	if has_depth {
+		rb.hold_bo(state.depth_bo)
+	}
 
 	cache := get_shader_cache(mgr)!
 	ps_off := if masked {
 		cache.ps_src_mask_off
+	} else if textured && state.tex_layers != 0 {
+		cache.ps_array_off
 	} else if textured {
 		cache.ps_tex_off
 	} else {
@@ -304,7 +317,7 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 		rb.surf_data << ss_rt[i]
 	}
 	if textured {
-		ss_tex := make_surface_state(state.tex_bo, state.tex_format, state.tex_width, state.tex_height, state.tex_pitch, state.tex_scs)
+		ss_tex := make_texture_surface_state(state)
 		for i in 0 .. 16 {
 			rb.surf_data << ss_tex[i]
 		}
@@ -330,29 +343,31 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 	rb.surf_data << 0
 
 	// Retain BO references until flush so destroyed textures/FBOs stay valid for relocs.
-	rt_held := rb.hold_bo(target)
+	// Reloc targets use the ORIGINAL drm.Buffer (libdrm keeps its own ref while
+	// relocs are alive; the held copies only pin our V-side refs until flush).
+	rb.hold_bo(target)
 	rb.surf_relocs << Reloc{
 		offset:        surf_base + 32
-		target:        rt_held
+		target:        target
 		target_offset: 0
 		read_domain:   drm.domain_render
 		write_domain:  drm.domain_render
 	}
 	if textured {
-		tex_held := rb.hold_bo(state.tex_bo)
+		rb.hold_bo(state.tex_bo)
 		rb.surf_relocs << Reloc{
 			offset:        surf_base + 96
-			target:        tex_held
+			target:        state.tex_bo
 			target_offset: 0
 			read_domain:   drm.domain_sampler
 			write_domain:  0
 		}
 	}
 	if masked {
-		mask_held := rb.hold_bo(state.mask_bo)
+		rb.hold_bo(state.mask_bo)
 		rb.surf_relocs << Reloc{
 			offset:        surf_base + 160
-			target:        mask_held
+			target:        state.mask_bo
 			target_offset: 0
 			read_domain:   drm.domain_sampler
 			write_domain:  0
@@ -369,27 +384,8 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 		rb.dyn_data << w
 	}
 
-	// Bump-allocate vertex buffer slice (already mapped).
+	// Vertex data was written by the caller into this batch VBO slice.
 	vbo_off := u32(rb.vbo_used)
-	unsafe {
-		mut dst := &f32(&u8(rb.vbo_ptr) + vbo_off)
-		for i in 0 .. count {
-			v := vertices[i]
-			base := i * 12
-			dst[base + 0] = v.x
-			dst[base + 1] = v.y
-			dst[base + 2] = v.z
-			dst[base + 3] = v.w
-			dst[base + 4] = v.r
-			dst[base + 5] = v.g
-			dst[base + 6] = v.b
-			dst[base + 7] = v.a
-			dst[base + 8] = v.u
-			dst[base + 9] = v.v
-			dst[base + 10] = v.u2
-			dst[base + 11] = v.v2
-		}
-	}
 	rb.vbo_used += vbo_bytes
 
 	// Emit per-draw state + 3DPRIMITIVE into the shared command buffer.
@@ -424,18 +420,19 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 	b.emit(0)
 
 	emit_ps(mut b, ps_off, textured, masked)
-	b.emit(h(so_ps_extra, 2))
-	b.emit((u32(1) << 31) | (u32(1) << 8))
-	b.emit(h(so_ps_blend, 2))
-	if state.blend_enabled {
-		b.emit((u32(1) << 30) | (u32(1) << 29) | ((state.blend_src & 0x1f) << 24) | ((state.blend_dst & 0x1f) << 19) | ((state.blend_src_alpha & 0x1f) << 14) | ((state.blend_dst_alpha & 0x1f) << 9))
-	} else {
-		b.emit(u32(1) << 30)
-	}
+	emit_ps_fragment_state(mut b, state)
 	b.emit(h(so_cc_state_pointers, 2))
 	b.emit((dyn_base + 64) | 1)
 	b.emit(h(so_blend_state_pointers, 2))
 	b.emit(dyn_base | 1)
+
+	emit_raster(mut b, state)
+	emit_wm_depth_stencil(mut b, state, has_depth)
+	if has_depth {
+		emit_depth_buffer(mut b, state.depth_bo, width, height, state.depth_pitch)
+	} else {
+		emit_depth_buffer(mut b, unsafe { nil }, width, height, 0)
+	}
 
 	b.emit(h(so_binding_table_pointers_ps, 2))
 	b.emit(bt_off)
@@ -451,4 +448,50 @@ pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, h
 	b.emit(0)
 
 	rb.draw_count++
+}
+
+// Enqueue a 3D triangle draw into the deferred render batch.
+pub fn enqueue_triangles_state(mgr &drm.Bufmgr, target &drm.Buffer, width u32, height u32, pitch u32, state DrawState, vertices []Vertex) ! {
+	if width == 0 || height == 0 {
+		return error('gen9: invalid target size')
+	}
+	if state.viewport[2] <= 0 || state.viewport[3] <= 0 {
+		return error('gen9: empty viewport')
+	}
+	count := (vertices.len / 3) * 3
+	if count < 3 {
+		return error('gen9: triangle draw needs at least 3 vertices')
+	}
+	vbo_bytes := u64(count) * 48
+	// Very large single draws (> 1 MiB vertices) fall back to immediate path.
+	if vbo_bytes > batch_pool_vbo_size {
+		flush_render_batch()!
+		draw_triangles_state(mgr, target, width, height, pitch, state, vertices)!
+		return
+	}
+	textured := state.textured && state.tex_bo != unsafe { nil } && state.tex_width > 0 && state.tex_height > 0
+	masked := textured && state.masked && state.mask_bo != unsafe { nil } && state.mask_width > 0 && state.mask_height > 0
+	vbo := reserve_batch_space(mgr, target, count, textured,
+		if state.tex_bo != unsafe { nil } { state.tex_bo.ptr } else { unsafe { nil } }, masked,
+		if state.mask_bo != unsafe { nil } { state.mask_bo.ptr } else { unsafe { nil } })!
+	unsafe {
+		mut dst := &f32(vbo)
+		for i in 0 .. count {
+			v := vertices[i]
+			base := i * 12
+			dst[base + 0] = v.x
+			dst[base + 1] = v.y
+			dst[base + 2] = v.z
+			dst[base + 3] = v.w
+			dst[base + 4] = v.r
+			dst[base + 5] = v.g
+			dst[base + 6] = v.b
+			dst[base + 7] = v.a
+			dst[base + 8] = v.u
+			dst[base + 9] = v.v
+			dst[base + 10] = v.u2
+			dst[base + 11] = v.v2
+		}
+	}
+	enqueue_triangles_prepared(mgr, target, width, height, pitch, state, count)!
 }

@@ -20,6 +20,9 @@ const egl_opengl_api = u32(0x30a2)
 const egl_true = u32(1)
 const gl_color_buffer_bit = u32(0x00004000)
 const gl_triangles = u32(0x0004)
+const gl_quads = u32(0x0007)
+const gl_float = u32(0x1406)
+const gl_vertex_array = u32(0x8074)
 const gl_rgba = u32(0x1908)
 const gl_unsigned_byte = u32(0x1401)
 const gl_no_error = u32(0)
@@ -44,6 +47,10 @@ fn C.glColor3f(red f32, green f32, blue f32)
 fn C.glBegin(mode u32)
 fn C.glVertex2f(x f32, y f32)
 fn C.glEnd()
+fn C.glEnableClientState(array u32)
+fn C.glDisableClientState(array u32)
+fn C.glVertexPointer(size i32, typ u32, stride i32, ptr voidptr)
+fn C.glDrawArrays(mode u32, first i32, count i32)
 fn C.glFinish()
 fn C.glReadPixels(x i32, y i32, width i32, height i32, format u32, typ u32, pixels voidptr)
 fn C.glGetError() u32
@@ -80,6 +87,43 @@ fn write_ppm(path string, pixels []u8, width int, height int) ! {
 		}
 	}
 	os.write_file_array(path, out)!
+}
+
+fn check_quad_draws(mut pixels []u8) ! {
+	C.glViewport(0, 0, fb_width, fb_height)
+	C.glClearColor(0, 0, 0, 1)
+	C.glClear(gl_color_buffer_bit)
+	C.glEnableClientState(gl_vertex_array)
+	left := [f32(-0.75), -0.5, -0.25, -0.5, -0.25, 0.5, -0.75, 0.5]!
+	C.glColor3f(1, 0, 0)
+	C.glVertexPointer(2, gl_float, 0, voidptr(&left))
+	C.glDrawArrays(gl_quads, 0, 4)
+
+	// The expanded draw exceeds the 1 MiB batch VBO. Only the last quad
+	// has area, so this tests the end of the reservation with little raster work.
+	quad_count := 4096
+	mut right := []f32{len: quad_count * 8}
+	last := [f32(0.25), -0.5, 0.75, -0.5, 0.75, 0.5, 0.25, 0.5]!
+	for i, v in last {
+		right[right.len - last.len + i] = v
+	}
+	C.glColor3f(0, 1, 0)
+	C.glVertexPointer(2, gl_float, 0, right.data)
+	C.glDrawArrays(gl_quads, 0, quad_count * 4)
+	C.glDisableClientState(gl_vertex_array)
+	C.glFinish()
+	C.glReadPixels(0, 0, fb_width, fb_height, gl_rgba, gl_unsigned_byte, pixels.data)
+	err := C.glGetError()
+	require(err == gl_no_error, 'quad draws: GL error ${hex(err)}')!
+
+	red := [u8(255), 0, 0, 255]!
+	green := [u8(0), 255, 0, 255]!
+	require_pixel(pixels, 48, 80, red, 'small quad upper-left')!
+	require_pixel(pixels, 80, 176, red, 'small quad lower-right')!
+	require_pixel(pixels, 176, 80, green, 'large draw upper-left')!
+	require_pixel(pixels, 208, 176, green, 'large draw lower-right')!
+	require_pixel(pixels, 128, 128, [u8(0), 0, 0, 255]!, 'gap between quads')!
+	println('quad draws (small and oversized): PASS')
 }
 
 fn run() ! {
@@ -129,7 +173,9 @@ fn run() ! {
 	C.glEnd()
 	C.glFinish()
 
-	mut pixels := []u8{len: fb_width * fb_height * 4}
+	//所有权 is held by this function and never transferred; take an owned copy so
+	// -ownership moves are satisfied by the pass-by-reference helpers below.
+	mut pixels := unsafe { []u8{len: fb_width * fb_height * 4} }
 	C.glReadPixels(0, 0, fb_width, fb_height, gl_rgba, gl_unsigned_byte, pixels.data)
 	err := C.glGetError()
 	require(err == gl_no_error, 'GL error ${hex(err)}')!
@@ -158,6 +204,7 @@ fn run() ! {
 	println('triangle pixels: ${triangle_pixels}')
 	write_ppm('/tmp/mvtriangle.ppm', pixels, fb_width, fb_height)!
 	println('wrote /tmp/mvtriangle.ppm (${fb_width}x${fb_height})')
+	check_quad_draws(mut pixels)!
 	require(C.eglMakeCurrent(dpy, unsafe { nil }, unsafe { nil }, unsafe { nil }) == egl_true, 'eglMakeCurrent(none) failed')!
 	require(C.eglDestroySurface(dpy, surface) == egl_true, 'eglDestroySurface failed')!
 	require(C.eglDestroyContext(dpy, ctx) == egl_true, 'eglDestroyContext failed')!

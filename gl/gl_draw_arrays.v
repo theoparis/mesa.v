@@ -659,6 +659,10 @@ pub fn mv_gl_tex_coord4sv(v &i16) {
 }
 
 // --- glNormal3*v: record the current normal (accepted state) ---
+@[export: 'glNormal3f']
+pub fn mv_gl_normal3f(nx f32, ny f32, nz f32) {
+	g_da_normal = [nx, ny, nz]!
+}
 
 @[export: 'glNormal3bv']
 pub fn mv_gl_normal3bv(v &i8) {

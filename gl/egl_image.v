@@ -10,6 +10,7 @@ import intel.gen9
 const egl_image_magic = u64(0x6d65736176696d67) // 'mesavimg'
 
 const egl_native_pixmap_khr = u32(0x30b0)
+const gl_renderbuffer = u32(0x8d41)
 const egl_gl_texture_2d_khr = u32(0x30b1)
 const egl_linux_dma_buf_ext = u32(0x3270)
 
@@ -62,6 +63,16 @@ const drm_fourcc_argb8888 = u32(0x34325241) // 'AR24'
 const drm_fourcc_xbgr8888 = u32(0x34324258) // 'XB24'
 const drm_fourcc_abgr8888 = u32(0x34324241) // 'AB24'
 const drm_fourcc_r8 = u32(0x20203852) // 'R8  '
+const drm_fourcc_rgbx8888 = u32(0x34325852) // 'RX24'
+const drm_fourcc_bgrx8888 = u32(0x34325842) // 'BX24'
+const drm_fourcc_rgba8888 = u32(0x34324152) // 'RA24'
+const drm_fourcc_bgra8888 = u32(0x34324142) // 'BA24'
+
+// Formats a single-plane, linear EGLImage can store and sample. Keep this in
+// sync with fourcc_to_hw.
+const egl_dma_buf_formats = [i32(drm_fourcc_argb8888), drm_fourcc_xrgb8888, drm_fourcc_abgr8888,
+	drm_fourcc_xbgr8888, drm_fourcc_rgba8888, drm_fourcc_rgbx8888, drm_fourcc_bgra8888,
+	drm_fourcc_bgrx8888, drm_fourcc_r8]
 
 @[heap]
 struct EglImage {
@@ -89,6 +100,12 @@ fn fourcc_to_hw(fourcc u32) ?(u32, u32, u32, bool) {
 		}
 		drm_fourcc_abgr8888, drm_fourcc_xbgr8888 {
 			u32(4), gen9.surface_format_rgba8, gen9.scs_rgba, false
+		}
+		drm_fourcc_rgba8888, drm_fourcc_rgbx8888 {
+			u32(4), gen9.surface_format_rgba8, gen9.scs_rgba, false
+		}
+		drm_fourcc_bgra8888, drm_fourcc_bgrx8888 {
+			u32(4), gen9.surface_format_bgra8, gen9.scs_rgba, true
 		}
 		drm_fourcc_r8 {
 			u32(1), gen9.surface_format_r8, gen9.scs_red_only, false
@@ -179,7 +196,7 @@ fn create_egl_image_common(dpy voidptr, ctx voidptr, target u32, buffer voidptr,
 			return unsafe { nil }
 		}
 		c := unsafe { &Context(ctx) }
-		tex_id := u32(usize(buffer))
+		tex_id := u32(uint(buffer))
 		t := c.textures[tex_id] or {
 			set_egl_error(egl_bad_parameter)
 			return unsafe { nil }
@@ -338,6 +355,56 @@ pub fn mv_egl_destroy_image(dpy voidptr, image voidptr) u32 {
 	return mv_egl_destroy_image_khr(dpy, image)
 }
 
+// EGL_EXT_image_dma_buf_import_modifiers
+@[export: 'eglQueryDmaBufFormatsEXT']
+pub fn mv_egl_query_dma_buf_formats_ext(dpy voidptr, max_formats i32, formats &i32, num_formats &i32) u32 {
+	if !display_ready(dpy) || num_formats == unsafe { nil } {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	if max_formats < 0 || (max_formats > 0 && formats == unsafe { nil }) {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	n := if max_formats < egl_dma_buf_formats.len { max_formats } else { egl_dma_buf_formats.len }
+	for i in 0 .. n {
+		unsafe { formats[i] = egl_dma_buf_formats[i] }
+	}
+	unsafe { *num_formats = i32(egl_dma_buf_formats.len) }
+	return egl_true
+}
+
+// All supported formats are backed by plain, single-plane allocations, so the
+// only modifiers are LINEAR and the driver-chosen IMPLICIT one. Both are
+// renderable, so external_only stays false.
+@[export: 'eglQueryDmaBufModifiersEXT']
+pub fn mv_egl_query_dma_buf_modifiers_ext(dpy voidptr, format i32, max_modifiers i32, modifiers &u64, external_only &u32, num_modifiers &i32) u32 {
+	if !display_ready(dpy) || num_modifiers == unsafe { nil } {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	no_modifiers := modifiers == unsafe { nil }
+	no_external := external_only == unsafe { nil }
+	if max_modifiers < 0 || (max_modifiers > 0 && (no_modifiers || no_external)) {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	if format !in egl_dma_buf_formats {
+		set_egl_error(egl_bad_parameter)
+		return egl_false
+	}
+	all := [u64(0), u64(0x00ffffffffffffff)]
+	n := if max_modifiers < all.len { max_modifiers } else { all.len }
+	for i in 0 .. n {
+		unsafe {
+			modifiers[i] = all[i]
+			external_only[i] = 0
+		}
+	}
+	unsafe { *num_modifiers = i32(all.len) }
+	return egl_true
+}
+
 // EGL_MESA_image_dma_buf_export
 @[export: 'eglExportDMABUFImageQueryMESA']
 pub fn mv_egl_export_dmabuf_image_query_mesa(dpy voidptr, image voidptr, fourcc &i32, num_planes &i32, modifiers &u64) u32 {
@@ -399,6 +466,46 @@ pub fn mv_egl_export_dmabuf_image_mesa(dpy voidptr, image voidptr, fds &i32, str
 
 // GL_OES_EGL_image: bind an EGLImage's GEM BO directly to the currently bound
 // GL_TEXTURE_2D object with zero copy.
+// GL_OES_EGL_image: bind an EGLImage's GEM BO to the currently bound
+// GL_RENDERBUFFER, so wlroots-style DMA-BUF renderbuffers render into it.
+@[export: 'glEGLImageTargetRenderbufferStorageOES']
+pub fn mv_gl_egl_image_target_renderbuffer_storage_oes(target u32, image voidptr) {
+	mut ctx := current_gl_context()
+	if ctx == unsafe { nil } {
+		return
+	}
+	if target != gl_renderbuffer {
+		set_gl_error(gl_invalid_enum)
+		return
+	}
+	if ctx.bound_rbo == 0 {
+		set_gl_error(gl_invalid_operation)
+		return
+	}
+	img := valid_egl_image(image) or {
+		set_gl_error(gl_invalid_value)
+		return
+	}
+	mut rbo := ctx.rbos[ctx.bound_rbo] or {
+		set_gl_error(gl_invalid_operation)
+		return
+	}
+	if rbo.has_bo {
+		rbo.bo.wait(gl_wait_timeout_ns) or {}
+		rbo.bo.unref()
+	}
+	img.bo.ref()
+	rbo.width = img.width
+	rbo.height = img.height
+	rbo.pitch = img.pitch
+	rbo.hw_format = img.hw_format
+	rbo.hw_scs = img.hw_scs
+	rbo.is_bgra = img.is_bgra
+	rbo.bpp = img.bpp
+	rbo.bo = img.bo
+	rbo.has_bo = true
+}
+
 @[export: 'glEGLImageTargetTexture2DOES']
 pub fn mv_gl_egl_image_target_texture_2d_oes(target u32, image voidptr) {
 	mut ctx := current_gl_context()

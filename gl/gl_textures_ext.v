@@ -5,6 +5,8 @@
 // for completeness only (the upload path never applies it).
 module gl
 
+import intel.gen9
+
 // tex2_-prefixed constants: slice-unique to avoid module-wide collisions.
 const tex2_gl_texture_1d = u32(0x0de0)
 const tex2_gl_texture_3d = u32(0x806f)
@@ -543,6 +545,80 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 		set_gl_error(gl_invalid_operation)
 		return
 	}
+	if target == gl_texture_2d_array {
+		if level != 0 {
+			return
+		}
+		if border != 0 || width <= 0 || height <= 0 || depth <= 0 || width > tex2_max_texture_size
+			|| height > tex2_max_texture_size || depth > 2048 {
+			set_gl_error(gl_invalid_value)
+			return
+		}
+		id := ctx.bound_textures_array[ctx.active_tex_unit]
+		if id == 0 {
+			set_gl_error(gl_invalid_operation)
+			return
+		}
+		mut t := ensure_texture(mut ctx, id)
+		if t.has_bo {
+			t.bo.wait(gl_wait_timeout_ns) or {}
+			t.bo.unref()
+			t.has_bo = false
+		}
+		// Float/half uploads (e.g. anim lookup tables) have no Gen9 CPU bridge:
+		// accept without allocating so draws fall back to vertex colors.
+		if typ == gl_float || typ == 0x140b || typ == 0x8d61 {
+			t.width = int(width)
+			t.height = int(height)
+			t.layers = int(depth)
+			return
+		}
+		bpp, hw_fmt, hw_scs := tex_format_info(format) or {
+			set_gl_error(gl_invalid_enum)
+			return
+		}
+		pitch := ((u32(width) * bpp + 63) / 64) * 64
+		layer_size := u64(pitch) * u64(gen9.array_layer_rows(u32(height)))
+		bo := g_current_display.mgr.alloc('gl array texture', layer_size * u64(depth), 4096) or {
+			set_gl_error(gl_out_of_memory)
+			return
+		}
+		mapped := bo.map(true) or {
+			bo.unref()
+			set_gl_error(gl_out_of_memory)
+			return
+		}
+		if data != unsafe { nil } {
+			// array data is layer-major: each layer holds `height` rows
+			src_stride := (u64(width) * u64(bpp) + 3) & ~u64(3)
+			unsafe {
+				dst := &u8(mapped)
+				sp := &u8(data)
+				for l in 0 .. int(depth) {
+					for row in 0 .. int(height) {
+						C.memcpy(dst + u64(l) * layer_size + u64(row) * u64(pitch),
+							sp + u64(l) * u64(height) * src_stride + u64(row) * src_stride,
+							u64(width) * u64(bpp))
+					}
+				}
+			}
+		}
+		bo.unmap() or {}
+		t.width = int(width)
+		t.height = int(height)
+		t.layers = int(depth)
+		t.pitch = pitch
+		t.bpp = bpp
+		t.hw_format = hw_fmt
+		t.hw_scs = if hw_fmt == gen9.surface_format_r8 && t.swizzle_a_red {
+			gen9.scs_rrrr
+		} else {
+			hw_scs
+		}
+		t.bo = bo
+		t.has_bo = true
+		return
+	}
 	if target != tex2_gl_texture_3d {
 		set_gl_error(gl_invalid_enum)
 		return
@@ -566,10 +642,40 @@ pub fn mv_gl_tex_image3_d(target u32, level i32, internalformat i32, width i32, 
 
 @[export: 'glTexSubImage3D']
 pub fn mv_gl_tex_sub_image3_d(target u32, level i32, xoffset i32, yoffset i32, zoffset i32, width i32, height i32, depth i32, format u32, typ u32, data voidptr) {
-	_ = data
 	mut ctx := current_gl_context()
 	if ctx == unsafe { nil } {
 		set_gl_error(gl_invalid_operation)
+		return
+	}
+	if target == gl_texture_2d_array {
+		id := ctx.bound_textures_array[ctx.active_tex_unit]
+		t := ctx.textures[id] or { return }
+		if !t.has_bo || typ != gl_unsigned_byte || level != 0 || zoffset < 0 || zoffset >= t.layers {
+			return
+		}
+		bpp, _, _ := tex_format_info(format) or { return }
+		if xoffset < 0 || yoffset < 0 || width <= 0 || height <= 0 || depth <= 0
+			|| width > t.width - xoffset || height > t.height - yoffset || depth > t.layers - zoffset
+			|| bpp != t.bpp {
+			return
+		}
+		layer_stride := u64(t.pitch) * u64(gen9.array_layer_rows(u32(t.height)))
+		t.bo.wait(gl_wait_timeout_ns) or {}
+		mapped := t.bo.map(true) or { return }
+		if data != unsafe { nil } {
+			src_stride := (u64(width) * u64(bpp) + 3) & ~u64(3)
+			unsafe {
+				dst := &u8(mapped) + u64(zoffset) * layer_stride + u64(yoffset) * u64(t.pitch) + u64(xoffset) * u64(bpp)
+				sp := &u8(data)
+				for l in 0 .. int(depth) {
+					for row in 0 .. int(height) {
+						C.memcpy(dst + u64(l) * layer_stride + u64(row) * u64(t.pitch),
+							sp + (u64(l) * u64(height) + u64(row)) * src_stride, u64(width) * u64(bpp))
+					}
+				}
+			}
+		}
+		t.bo.unmap() or {}
 		return
 	}
 	if target != tex2_gl_texture_3d {

@@ -2280,6 +2280,12 @@ pub fn mv_gl_is_enabled(cap u32) u8 {
 		gl_texture_2d {
 			return if ctx.texture_2d_enabled { u8(1) } else { u8(0) }
 		}
+		gl_depth_test {
+			return if ctx.depth_test_enabled { u8(1) } else { u8(0) }
+		}
+		gl_cull_face {
+			return if ctx.cull_face_enabled { u8(1) } else { u8(0) }
+		}
 		else {}
 	}
 	ce := ff_cap_enabled(cap)

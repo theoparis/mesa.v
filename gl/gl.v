@@ -3,6 +3,29 @@ module gl
 import drm
 import intel.gen9
 
+fn C.mv_trace_enabled() int
+fn C.mv_trace(fmt &char, ...)
+
+fn trace_str(s string) &char {
+	return &char(s.str)
+}
+
+// mesa-v is built as a shared library with V's Boehm GC embedded. When it is
+// loaded into a foreign process that runs its own Boehm GC (e.g. a V app like
+// vinecraft), both copies default to the same suspend/restart signals
+// (SIGRTMIN+6/+5), and whichever registers last clobbers the other's
+// stop-the-world handlers -> "Signals delivery fails constantly" aborts in
+// the host app. Pin our copy to private high RT signals via -D defines that
+// gc.c honors (`#ifndef SIG_SUSPEND` / `#ifndef SIG_THR_RESTART`).
+#flag linux -DSIG_SUSPEND=44
+#flag linux -DSIG_THR_RESTART=45
+
+// Boehm in a shared library must never run stop-the-world inside the host
+// process: with automatic collection disabled, our copy only services
+// allocation (bounded after warm-up via the scratch pools below) and leaves
+// the host application's GC fully in charge of the process.
+fn C.GC_disable()
+
 fn C.memcpy(dst voidptr, src voidptr, n u64) voidptr
 
 const gl_no_error = u32(0)
@@ -28,14 +51,20 @@ const gl_one_minus_dst_alpha = u32(0x0305)
 const gl_dst_color = u32(0x0306)
 const gl_one_minus_dst_color = u32(0x0307)
 
+const gl_cull_face = u32(0x0b44)
+const gl_depth_test = u32(0x0b71)
 const gl_viewport = u32(0x0ba2)
 const gl_blend = u32(0x0be2)
 const gl_scissor_box = u32(0x0c10)
 const gl_scissor_test = u32(0x0c11)
+const gl_texture_cube_map_seamless = u32(0x884f)
+const gl_polygon_offset_fill = u32(0x8037)
+const gl_num_extensions = u32(0x821d)
 const gl_unpack_alignment = u32(0x0cf5)
 const gl_pack_alignment = u32(0x0d05)
 const gl_max_texture_size = u32(0x0d33)
 const gl_texture_2d = u32(0x0de1)
+const gl_texture_2d_array = u32(0x8c1a)
 const gl_modelview = u32(0x1700)
 const gl_projection = u32(0x1701)
 const gl_major_version = u32(0x821b)
@@ -57,6 +86,8 @@ const gl_rgba = u32(0x1908)
 const gl_bgra = u32(0x80e1)
 const gl_luminance = u32(0x1909)
 const gl_unpack_row_length = u32(0x0cf2)
+const gl_unpack_skip_rows = u32(0x0cf3)
+const gl_unpack_skip_pixels = u32(0x0cf4)
 const gl_pack_row_length = u32(0x0d02)
 const gl_max_viewport_dims = u32(0x0d3a)
 const gl_max_renderbuffer_size = u32(0x84e8)
@@ -106,7 +137,7 @@ fn pack_clear_color(c [4]f32, is_bgra bool) u32 {
 	return r | (g << 8) | (b << 16) | (a << 24)
 }
 
-const gl_extensions_str = c'GL_OES_EGL_image GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_ARB_vertex_array_object GL_OES_vertex_array_object GL_ARB_texture_border_clamp GL_OES_texture_border_clamp GL_ARB_texture_non_power_of_two GL_ARB_texture_rg GL_EXT_texture_format_BGRA8888 GL_ARB_map_buffer_range GL_ARB_texture_swizzle'
+const gl_extensions_str = c'GL_OES_EGL_image GL_ARB_framebuffer_object GL_EXT_framebuffer_object GL_ARB_vertex_array_object GL_OES_vertex_array_object GL_ARB_texture_border_clamp GL_OES_texture_border_clamp GL_ARB_texture_non_power_of_two GL_ARB_texture_rg GL_EXT_texture_format_BGRA8888 GL_ARB_map_buffer_range GL_ARB_texture_swizzle GL_EXT_unpack_subimage'
 
 @[export: 'glGetString']
 pub fn mv_gl_get_string(name u32) &char {
@@ -116,8 +147,8 @@ pub fn mv_gl_get_string(name u32) &char {
 	return match name {
 		gl_vendor { c'mesa-v' }
 		gl_renderer { c'mesa-v Intel Iris (Gen9)' }
-		gl_version { c'2.1 mesa-v 0.0.1' }
-		gl_shading_language_version { c'1.20 mesa-v' }
+		gl_version { c'3.3 mesa-v 0.0.1' }
+		gl_shading_language_version { c'3.30 mesa-v' }
 		gl_extensions { gl_extensions_str }
 		else {
 			set_gl_error(gl_invalid_enum)
@@ -147,6 +178,13 @@ pub fn mv_gl_enable(cap u32) {
 		gl_scissor_test { ctx.scissor_test_enabled = true }
 		gl_blend { ctx.blend_enabled = true }
 		gl_texture_2d { ctx.texture_2d_enabled = true }
+		gl_depth_test { ctx.depth_test_enabled = true }
+		gl_cull_face { ctx.cull_face_enabled = true }
+		gl_polygon_offset_fill { ctx.polygon_offset_enabled = true }
+		gl_texture_cube_map_seamless, 0x0b70, 0x0b90, 0x0bd0, 0x8037, 0x809d, 0x809e, 0x8642,
+		0x8db9 {
+			// Accept standard 3D caps (FOG/STENCIL_TEST/DITHER/POLYGON_OFFSET_FILL/MULTISAMPLE/SAMPLE_ALPHA_TO_COVERAGE/PROGRAM_POINT_SIZE/FRAMEBUFFER_SRGB/seamless cubemap).
+		}
 		else { set_gl_error(gl_invalid_enum) }
 	}
 }
@@ -161,6 +199,12 @@ pub fn mv_gl_disable(cap u32) {
 		gl_scissor_test { ctx.scissor_test_enabled = false }
 		gl_blend { ctx.blend_enabled = false }
 		gl_texture_2d { ctx.texture_2d_enabled = false }
+		gl_depth_test { ctx.depth_test_enabled = false }
+		gl_cull_face { ctx.cull_face_enabled = false }
+		gl_polygon_offset_fill { ctx.polygon_offset_enabled = false }
+		gl_texture_cube_map_seamless, 0x0b70, 0x0b90, 0x0bd0, 0x8037, 0x809d, 0x809e, 0x8642,
+		0x8db9 {
+		}
 		else { set_gl_error(gl_invalid_enum) }
 	}
 }
@@ -245,8 +289,7 @@ pub fn mv_gl_clear(mask u32) {
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	// This increment has a color attachment only; depth/stencil bits are no-ops.
-	if (mask & gl_color_buffer_bit) == 0 {
+	if (mask & (gl_color_buffer_bit | gl_depth_buffer_bit)) == 0 {
 		return
 	}
 	rt := current_draw_target(ctx) or {
@@ -255,6 +298,16 @@ pub fn mv_gl_clear(mask u32) {
 	}
 	// Flush pending 3D draws before BLT/CPU clear so ordering is preserved.
 	gen9.flush_render_batch() or {}
+	if (mask & gl_depth_buffer_bit) != 0 {
+		depth_bo, _ := unsafe { ensure_draw_depth_buffer(ctx, rt.width, rt.height) }
+		if depth_bo != unsafe { nil } {
+			ff_ready()
+			gen9.clear_depth_buffer(&g_current_display.mgr, depth_bo, f32(g_ff_state.clear_depth)) or {}
+		}
+	}
+	if (mask & gl_color_buffer_bit) == 0 {
+		return
+	}
 	mut x := 0
 	mut y := 0
 	mut width := rt.width
@@ -381,10 +434,65 @@ pub fn mv_gl_get_integerv(pname u32, data &i32) {
 		}
 		gl_major_version {
 			unsafe {
-				data[0] = 2
+				data[0] = 3
 			}
 		}
 		gl_minor_version {
+			unsafe {
+				data[0] = 3
+			}
+		}
+		gl_num_extensions {
+			unsafe {
+				data[0] = i32(gl_extension_list.len)
+			}
+		}
+		0x821e { // GL_CONTEXT_FLAGS
+			unsafe {
+				data[0] = ctx.gl_context_flags
+			}
+		}
+		0x9126 { // GL_CONTEXT_PROFILE_MASK
+			unsafe {
+				data[0] = ctx.gl_profile_mask
+			}
+		}
+		0x88ff { // GL_MAX_ARRAY_TEXTURE_LAYERS
+			unsafe {
+				data[0] = 256
+			}
+		}
+		0x8872, 0x8b4d { // GL_MAX_TEXTURE_IMAGE_UNITS / GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS
+			unsafe {
+				data[0] = 16
+			}
+		}
+		0x8b4a { // GL_MAX_VERTEX_UNIFORM_COMPONENTS
+			unsafe {
+				data[0] = 4096
+			}
+		}
+		0x8869 { // GL_MAX_VERTEX_ATTRIBS
+			unsafe {
+				data[0] = 16
+			}
+		}
+		0x8cdf { // GL_MAX_COLOR_ATTACHMENTS
+			unsafe {
+				data[0] = 1
+			}
+		}
+		0x851c { // GL_MAX_CUBE_MAP_TEXTURE_SIZE
+			unsafe {
+				data[0] = 4096
+			}
+		}
+		0x8073 { // GL_MAX_3D_TEXTURE_SIZE
+			unsafe {
+				data[0] = 256
+			}
+		}
+		0x84ff { // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
 			unsafe {
 				data[0] = 1
 			}
@@ -392,6 +500,47 @@ pub fn mv_gl_get_integerv(pname u32, data &i32) {
 		gl_max_texture_size, gl_max_renderbuffer_size {
 			unsafe {
 				data[0] = 4096
+			}
+		}
+		0x80a9, 0x0d50 { // GL_SAMPLES / GL_SUBPIXEL_BITS
+			unsafe {
+				data[0] = 0
+			}
+		}
+		0x8c8a { // GL_MAX_TEXTURE_LOD_BIAS
+			unsafe {
+				data[0] = 0
+			}
+		}
+		0x8d57 { // GL_MAX_SAMPLES
+			unsafe {
+				data[0] = 1
+			}
+		}
+		0x8b8d { // GL_CURRENT_PROGRAM
+			unsafe {
+				data[0] = i32(ctx.current_program)
+			}
+		}
+		0x8a28 { // GL_UNIFORM_BUFFER_BINDING
+			unsafe { data[0] = i32(ctx.bound_uniform_buf) }
+		}
+		0x8894, 0x8895 { // GL_ARRAY_BUFFER_BINDING / GL_ELEMENT_ARRAY_BUFFER_BINDING
+			unsafe {
+				data[0] = if pname == 0x8894 {
+					i32(ctx.bound_array_buf)
+				} else {
+					i32(ctx.bound_element_buf)
+				}
+			}
+		}
+		0x8ca6, 0x8ca7, 0x8ca8, 0x8ca9 { // GL_FRAMEBUFFER_BINDING / DRAW / READ
+			unsafe {
+				data[0] = if pname == 0x8ca8 {
+					i32(ctx.bound_read_fbo)
+				} else {
+					i32(ctx.bound_draw_fbo)
+				}
 			}
 		}
 		gl_max_viewport_dims {
@@ -434,6 +583,20 @@ pub fn mv_gl_pixel_storei(pname u32, param i32) {
 			}
 			ctx.unpack_row_length = int(param)
 		}
+		gl_unpack_skip_rows {
+			if param < 0 {
+				set_gl_error(gl_invalid_value)
+				return
+			}
+			ctx.unpack_skip_rows = int(param)
+		}
+		gl_unpack_skip_pixels {
+			if param < 0 {
+				set_gl_error(gl_invalid_value)
+				return
+			}
+			ctx.unpack_skip_pixels = int(param)
+		}
 		gl_pack_row_length {
 			if param < 0 {
 				set_gl_error(gl_invalid_value)
@@ -458,19 +621,20 @@ pub fn mv_gl_read_pixels(x i32, y i32, width i32, height i32, format u32, typ u3
 		set_gl_error(gl_invalid_operation)
 		return
 	}
-	mut dst_ptr := pixels
-	if ctx.bound_pixel_pack != 0 {
+	dst_ptr := if ctx.bound_pixel_pack != 0 {
 		pbo := ctx.buffers[ctx.bound_pixel_pack] or {
 			set_gl_error(gl_invalid_operation)
 			return
 		}
-		off := usize(pixels)
-		if off < usize(pbo.data.len) {
-			dst_ptr = unsafe { voidptr(&pbo.data[0] + off) }
+		off := uint(pixels)
+		if off < uint(pbo.data.len) {
+			unsafe { voidptr(&pbo.data[0] + off) }
 		} else {
 			set_gl_error(gl_invalid_operation)
 			return
 		}
+	} else {
+		pixels
 	}
 	if dst_ptr == unsafe { nil } {
 		set_gl_error(gl_invalid_value)
@@ -761,13 +925,18 @@ fn ensure_texture(mut ctx Context, id u32) &Texture {
 }
 
 fn upload_tex_rows(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, bpp u32, unpack_align int, unpack_row_len int, src voidptr) {
+	upload_tex_rows_skip(dst, dst_pitch, xoff, yoff, w, h, bpp, unpack_align, unpack_row_len, 0, 0, src)
+}
+
+// unpack_skip_rows/pixels implement GL_UNPACK_SKIP_* (GL_EXT_unpack_subimage).
+fn upload_tex_rows_skip(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, bpp u32, unpack_align int, unpack_row_len int, skip_rows int, skip_pixels int, src voidptr) {
 	row_bytes := u64(w) * u64(bpp)
 	row_pixels := if unpack_row_len > 0 { u64(unpack_row_len) } else { u64(w) }
 	align := u64(if unpack_align > 0 { unpack_align } else { 4 })
 	src_stride := ((row_pixels * u64(bpp) + align - 1) / align) * align
 	unsafe {
 		d := &u8(dst)
-		s := &u8(src)
+		s := &u8(src) + u64(skip_rows) * src_stride + u64(skip_pixels) * u64(bpp)
 		for row in 0 .. h {
 			C.memcpy(d + u64(yoff + row) * u64(dst_pitch) + u64(xoff) * u64(bpp), s + u64(row) * src_stride, row_bytes)
 		}
@@ -775,12 +944,16 @@ fn upload_tex_rows(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int,
 }
 
 fn upload_tex_rows_rgb_to_rgba(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, unpack_align int, unpack_row_len int, src voidptr) {
+	upload_tex_rows_rgb_to_rgba_skip(dst, dst_pitch, xoff, yoff, w, h, unpack_align, unpack_row_len, 0, 0, src)
+}
+
+fn upload_tex_rows_rgb_to_rgba_skip(dst voidptr, dst_pitch u32, xoff int, yoff int, w int, h int, unpack_align int, unpack_row_len int, skip_rows int, skip_pixels int, src voidptr) {
 	row_pixels := if unpack_row_len > 0 { u64(unpack_row_len) } else { u64(w) }
 	align := u64(if unpack_align > 0 { unpack_align } else { 4 })
 	src_stride := ((row_pixels * 3 + align - 1) / align) * align
 	unsafe {
 		d := &u8(dst)
-		s := &u8(src)
+		s := &u8(src) + u64(skip_rows) * src_stride + u64(skip_pixels) * 3
 		for row in 0 .. h {
 			drow := d + u64(yoff + row) * u64(dst_pitch) + u64(xoff) * 4
 			srow := s + u64(row) * src_stride
@@ -797,8 +970,8 @@ fn upload_tex_rows_rgb_to_rgba(dst voidptr, dst_pitch u32, xoff int, yoff int, w
 fn resolve_unpack_ptr(ctx &Context, data voidptr) voidptr {
 	if ctx.bound_pixel_unpack != 0 {
 		if pbo := ctx.buffers[ctx.bound_pixel_unpack] {
-			off := usize(data)
-			if off < usize(pbo.data.len) {
+			off := uint(data)
+			if off < uint(pbo.data.len) {
 				return unsafe { voidptr(&pbo.data[0] + off) }
 			}
 		}
@@ -842,9 +1015,15 @@ pub fn mv_gl_delete_textures(n i32, textures &u32) {
 		if id == 0 {
 			continue
 		}
-		if id == ctx.bound_texture_2d {
-			ctx.bound_texture_2d = 0
+		for unit in 0 .. 16 {
+			if ctx.bound_textures_2d[unit] == id {
+				ctx.bound_textures_2d[unit] = 0
+			}
+			if ctx.bound_textures_array[unit] == id {
+				ctx.bound_textures_array[unit] = 0
+			}
 		}
+		ctx.bound_texture_2d = ctx.bound_textures_2d[ctx.active_tex_unit]
 		if t := ctx.textures[id] {
 			if t.has_bo {
 				t.bo.wait(gl_wait_timeout_ns) or {}
@@ -861,7 +1040,7 @@ pub fn mv_gl_active_texture(texture u32) {
 	if ctx == unsafe { nil } {
 		return
 	}
-	if texture < 0x84c0 || texture >= 0x84c0 + 8 {
+	if texture < 0x84c0 || texture >= 0x84c0 + 16 {
 		set_gl_error(gl_invalid_enum)
 		return
 	}
@@ -875,15 +1054,20 @@ pub fn mv_gl_bind_texture(target u32, texture u32) {
 	if ctx == unsafe { nil } {
 		return
 	}
-	if target != gl_texture_2d {
+	is_supported_target := target == gl_texture_2d || target == gl_texture_2d_array || target == 0x8513 || target == 0x806f
+	if !is_supported_target {
 		set_gl_error(gl_invalid_enum)
 		return
 	}
 	if texture != 0 {
 		ensure_texture(mut ctx, texture)
 	}
-	ctx.bound_texture_2d = texture
-	ctx.bound_textures_2d[ctx.active_tex_unit] = texture
+	if target == gl_texture_2d_array {
+		ctx.bound_textures_array[ctx.active_tex_unit] = texture
+	} else if target == gl_texture_2d {
+		ctx.bound_texture_2d = texture
+		ctx.bound_textures_2d[ctx.active_tex_unit] = texture
+	}
 }
 
 @[export: 'glTexParameteri']
@@ -892,21 +1076,24 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 	if ctx == unsafe { nil } {
 		return
 	}
-	if target != gl_texture_2d {
+	is_supported_target := target == gl_texture_2d || target == gl_texture_2d_array || target == 0x8513 || target == 0x806f
+	if !is_supported_target {
 		set_gl_error(gl_invalid_enum)
 		return
 	}
-	if ctx.bound_texture_2d == 0 {
+	id := if target == gl_texture_2d_array {
+		ctx.bound_textures_array[ctx.active_tex_unit]
+	} else {
+		ctx.bound_texture_2d
+	}
+	if id == 0 {
 		return
 	}
-	mut t := ensure_texture(mut ctx, ctx.bound_texture_2d)
+	mut t := ensure_texture(mut ctx, id)
 	match pname {
 		gl_texture_min_filter {
-			if param != gl_nearest && param != gl_linear {
-				set_gl_error(gl_invalid_enum)
-				return
-			}
-			t.min_linear = (param == gl_linear)
+			// Accept mipmap minification modes (0x2700..0x2703) by mapping to nearest/linear.
+			t.min_linear = (param == gl_linear || param == 0x2701 || param == 0x2703)
 		}
 		gl_texture_mag_filter {
 			if param != gl_nearest && param != gl_linear {
@@ -922,9 +1109,6 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 			t.clamp_t = (param == gl_clamp || param == gl_clamp_to_edge || param == gl_clamp_to_border)
 		}
 		gl_texture_swizzle_r {
-			// glamor sets SWIZZLE_R=GL_ZERO when sampling an R8 glyph/mask atlas
-			// into a color FBO (combined with SWIZZLE_A=GL_RED). Using scs_rrrr
-			// produces (R,R,R,R) so fg * tex == fg * mask.a for premultiplied Over.
 			if t.hw_format == gen9.surface_format_r8 {
 				if param == 0 {
 					t.hw_scs = gen9.scs_rrrr
@@ -940,6 +1124,9 @@ pub fn mv_gl_tex_parameteri(target u32, pname u32, param i32) {
 					t.hw_scs = gen9.scs_rrrr
 				}
 			}
+		}
+		0x813d, 0x813c, 0x813a, 0x813b, 0x8072, 0x84fe {
+			// GL_TEXTURE_MAX_LEVEL, GL_TEXTURE_BASE_LEVEL, MIN_LOD, MAX_LOD, WRAP_R, MAX_ANISOTROPY
 		}
 		else {
 			set_gl_error(gl_invalid_enum)
@@ -971,8 +1158,25 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 		set_gl_error(gl_invalid_enum)
 		return
 	}
-	if level != 0 || border != 0 || width <= 0 || height <= 0 || width > 4096 || height > 4096 {
+	if level > 0 {
+		// Mipmap levels > 0 accepted as no-ops for base-level-only Gen9 textures.
+		return
+	}
+	if level < 0 || border != 0 || width <= 0 || height <= 0 || width > 4096 || height > 4096 {
 		set_gl_error(gl_invalid_value)
+		return
+	}
+	// Float/half uploads have no Gen9 CPU-format bridge; accept them without
+	// allocating so draws fall back to vertex colors instead of erroring.
+	if typ == gl_float || typ == 0x140b || typ == 0x8d61 {
+		mut tf := ensure_texture(mut ctx, ctx.bound_texture_2d)
+		if tf.has_bo {
+			tf.bo.wait(gl_wait_timeout_ns) or {}
+			tf.bo.unref()
+			tf.has_bo = false
+		}
+		tf.width = int(width)
+		tf.height = int(height)
 		return
 	}
 	if typ != gl_unsigned_byte && typ != gl_unsigned_int_8_8_8_8_rev {
@@ -1010,9 +1214,9 @@ pub fn mv_gl_tex_image_2d(target u32, level i32, internal_format i32, width i32,
 			C.memset(mapped, 0, size)
 		}
 	} else if format == gl_rgb {
-		upload_tex_rows_rgb_to_rgba(mapped, pitch, 0, 0, int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_rgb_to_rgba_skip(mapped, pitch, 0, 0, int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	} else {
-		upload_tex_rows(mapped, pitch, 0, 0, int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_skip(mapped, pitch, 0, 0, int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	}
 	bo.unmap() or {
 		bo.unref()
@@ -1044,7 +1248,10 @@ pub fn mv_gl_tex_sub_image_2d(target u32, level i32, xoffset i32, yoffset i32, w
 		set_gl_error(gl_invalid_enum)
 		return
 	}
-	if level != 0 || xoffset < 0 || yoffset < 0 || width < 0 || height < 0 {
+	if level > 0 {
+		return
+	}
+	if level < 0 || xoffset < 0 || yoffset < 0 || width < 0 || height < 0 {
 		set_gl_error(gl_invalid_value)
 		return
 	}
@@ -1082,9 +1289,9 @@ pub fn mv_gl_tex_sub_image_2d(target u32, level i32, xoffset i32, yoffset i32, w
 		return
 	}
 	if format == gl_rgb {
-		upload_tex_rows_rgb_to_rgba(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_rgb_to_rgba_skip(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	} else {
-		upload_tex_rows(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, src_ptr)
+		upload_tex_rows_skip(mapped, t.pitch, int(xoffset), int(yoffset), int(width), int(height), bpp, ctx.unpack_alignment, ctx.unpack_row_length, ctx.unpack_skip_rows, ctx.unpack_skip_pixels, src_ptr)
 	}
 	t.bo.unmap() or {
 		set_gl_error(gl_out_of_memory)
@@ -1166,6 +1373,7 @@ pub fn mv_gl_vertex_pointer(size i32, typ u32, stride i32, ptr voidptr) {
 	ctx.va_vertex_type = typ
 	ctx.va_vertex_stride = stride
 	ctx.va_vertex_ptr = ptr
+	ctx.va_vertex_buffer = ctx.bound_array_buf
 }
 
 @[export: 'glColorPointer']
@@ -1219,13 +1427,30 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 		u: ctx.texcoord[0]
 		v: ctx.texcoord[1]
 	}
-	if ctx.va_vertex_ptr != unsafe { nil } {
+	// glVertexPointer captures the binding, not the current storage. Offset
+	// zero is valid, including when BufferData replaces storage after setup.
+	mut base := ctx.va_vertex_ptr
+	if ctx.va_vertex_buffer != 0 {
+		buf := ctx.buffers[ctx.va_vertex_buffer] or { return v }
+		stride := if ctx.va_vertex_stride > 0 {
+			ctx.va_vertex_stride
+		} else {
+			ctx.va_vertex_size * 4
+		}
+		off := uint(base)
+		if idx < 0 || off > uint(buf.data.len)
+			|| uint(idx) * uint(stride) + uint(ctx.va_vertex_size * 4) > uint(buf.data.len) - off {
+			return v
+		}
+		base = unsafe { voidptr(&u8(buf.data.data) + off) }
+	}
+	if base != unsafe { nil } {
 		stride := if ctx.va_vertex_stride > 0 {
 			int(ctx.va_vertex_stride)
 		} else {
 			int(ctx.va_vertex_size) * 4
 		}
-		p := unsafe { &f32(voidptr(&u8(ctx.va_vertex_ptr) + idx * stride)) }
+		p := unsafe { &f32(voidptr(&u8(base) + idx * stride)) }
 		unsafe {
 			v.x = p[0]
 			v.y = p[1]
@@ -1281,74 +1506,96 @@ fn read_va_vertex(ctx &Context, idx int) GlVertex {
 	return v
 }
 
-fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
+fn state_textured(ctx &Context) int {
+	if ctx.texture_2d_enabled || (ctx.current_program != 0 && program_uses_texture(ctx)) {
+		return 1
+	}
+	return 0
+}
+
+fn submit_primitives(mut ctx Context, mode u32, raw &[]GlVertex) {
+	submit_draw(mut ctx, mode, raw, TriangleStream{})
+}
+
+fn submit_draw(mut ctx Context, mode u32, raw &[]GlVertex, stream TriangleStream) {
 	if ctx.viewport[2] <= 0 || ctx.viewport[3] <= 0 || g_current_display == unsafe { nil } {
+		C.mv_trace(c'submit: no viewport/display (vp=%d,%d dpy=%p)', ctx.viewport[2], ctx.viewport[3],
+			g_current_display)
 		return
 	}
-	rt := current_draw_target(ctx) or { return }
-	mvp := mul_mat4(ctx.projection, ctx.modelview)
-	mut verts := []gen9.Vertex{}
-	if mode == gl_triangles {
-		count := (raw.len / 3) * 3
-		if count < 3 {
-			return
+	rt := current_draw_target(ctx) or {
+		C.mv_trace(c'submit: no draw target (draw_fbo=%d surf=%p)', int(ctx.bound_draw_fbo), g_draw_surface)
+		return
+	}
+	if C.mv_trace_enabled() != 0 {
+		C.mv_trace(c'submit mode=%d verts=%d rt=%dx%d pitch=%d fbo=%d tex=%d blend=%d scissor=%d prog=%d sc=%d,%d,%d,%d vp=%d,%d,%d,%d v0=%.1f,%.1f',
+			int(mode), raw.len, rt.width, rt.height, int(rt.pitch), int(ctx.bound_draw_fbo),
+			int(state_textured(ctx)), int(ctx.blend_enabled), int(ctx.scissor_test_enabled),
+			int(ctx.current_program), ctx.scissor[0], ctx.scissor[1], ctx.scissor[2], ctx.scissor[3],
+			ctx.viewport[0], ctx.viewport[1], ctx.viewport[2], ctx.viewport[3], raw[0].x, raw[0].y)
+		for vi in 0 .. raw.len {
+			rv := raw[vi]
+			C.mv_trace(c'  v%d pos=(%.3f,%.3f) col=(%.2f,%.2f,%.2f,%.2f) uv=(%.4f,%.4f) uv2=(%.4f,%.4f)',
+				vi, rv.x, rv.y, rv.r, rv.g, rv.b, rv.a, rv.u, rv.v, rv.u2, rv.v2)
 		}
-		verts = []gen9.Vertex{cap: count}
-		for i in 0 .. count {
-			rv := raw[i]
-			x, y, z, w := transform_vec4(mvp, rv.x, rv.y, rv.z, rv.w)
-			verts << gen9.Vertex{
-				x:  x
-				y:  y
-				z:  z
-				w:  w
-				r:  rv.r
-				g:  rv.g
-				b:  rv.b
-				a:  rv.a
-				u:  rv.u
-				v:  rv.v
-				u2: rv.u2
-				v2: rv.v2
-			}
-		}
-	} else if mode == gl_quads {
-		quads := raw.len / 4
-		if quads == 0 {
-			return
-		}
-		verts = []gen9.Vertex{cap: quads * 6}
-		for q in 0 .. quads {
-			base := q * 4
-			mut tv := [4]gen9.Vertex{}
-			for k in 0 .. 4 {
-				rv := raw[base + k]
-				x, y, z, w := transform_vec4(mvp, rv.x, rv.y, rv.z, rv.w)
-				tv[k] = gen9.Vertex{
-					x:  x
-					y:  y
-					z:  z
-					w:  w
-					r:  rv.r
-					g:  rv.g
-					b:  rv.b
-					a:  rv.a
-					u:  rv.u
-					v:  rv.v
-					u2: rv.u2
-					v2: rv.v2
+		if pr := ctx.programs[ctx.current_program] {
+			mut fo := [f32(0), 0]!
+			mut fsi := [f32(0), 0]!
+			if pr.fill_offset_loc > 0 {
+				if u := pr.uniforms[pr.fill_offset_loc] {
+					fo = [u.fvals[0], u.fvals[1]]!
 				}
 			}
-			verts << tv[0]
-			verts << tv[1]
-			verts << tv[2]
-			verts << tv[0]
-			verts << tv[2]
-			verts << tv[3]
+			if pr.fill_size_inv_loc > 0 {
+				if u := pr.uniforms[pr.fill_size_inv_loc] {
+					fsi = [u.fvals[0], u.fvals[1]]!
+				}
+			}
+			cur := current_vao(ctx)
+			C.mv_trace(c'  prog%d atlas_inv=%.8f fill_off=(%.1f,%.1f) fill_sz_inv=(%.8f,%.8f) vmat=%d fg=%d sampler=%d mask=%d attr0=%d attr1=%d attr2=%d',
+				int(pr.id), pr.atlas_dim_inv, fo[0], fo[1], fsi[0], fsi[1], int(pr.v_matrix_loc),
+				int(pr.solid_fg_loc), int(pr.sampler_loc), int(pr.mask_sampler_loc),
+				int(cur.attribs[0].enabled), int(cur.attribs[1].enabled), int(cur.attribs[2].enabled))
+			for ai in 0 .. 3 {
+				at := cur.attribs[ai]
+				if at.enabled {
+					C.mv_trace(c'    attr%d size=%d type=0x%x stride=%d ptr=%p vbo=%d', ai, int(at.size), at.typ, int(at.stride), at.ptr, int(at.vbo_id))
+					if at.vbo_id != 0 {
+						if bo := ctx.buffers[at.vbo_id] {
+							off := uint(at.ptr)
+							if off + 32 <= uint(bo.data.len) {
+								unsafe {
+									vals := &i16(&bo.data[off])
+									C.mv_trace(c'      data: %d %d %d %d %d %d %d %d %d %d %d %d', vals[0], vals[1], vals[2], vals[3],
+										vals[4], vals[5], vals[6], vals[7], vals[8], vals[9], vals[10], vals[11])
+								}
+							}
+						}
+					}
+				}
+			}
 		}
+	}
+	// Fixed-function matrix only applies when no program is bound: with a
+	// program, the vertex shader computes gl_Position itself (glamor's
+	// v_matrix), and re-applying the legacy modelview/projection would
+	// transform the vertices twice (varying w -> perspective shear).
+	fixed_transform := ctx.current_program == 0
+	mvp := if fixed_transform { mul_mat4(ctx.projection, ctx.modelview) } else { [16]f32{} }
+	// Number of output triangle-list vertices for this draw.
+	tri_count := if stream.count > 0 {
+		(stream.count / 3) * 3
+	} else if mode == gl_triangles {
+		(raw.len / 3) * 3
+	} else if mode == gl_quads {
+		(raw.len / 4) * 6
 	} else {
+		0
+	}
+	if tri_count < 3 {
 		return
 	}
+	ff_ready()
 	mut state := gen9.DrawState{
 		rt_format:       rt.hw_format
 		y_flip:          !rt.is_fbo
@@ -1360,32 +1607,53 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 		blend_dst:       ctx.blend_dst
 		blend_src_alpha: ctx.blend_src_alpha
 		blend_dst_alpha: ctx.blend_dst_alpha
+		depth_test:      ctx.depth_test_enabled
+		depth_write:     g_ff_state.depth_mask
+		depth_func:      gl_cmp_to_gen9(g_ff_state.depth_func)
+		cull_mode:       if ctx.cull_face_enabled {
+			gl_cull_to_gen9(g_ff_state.cull_mode)
+		} else {
+			gen9.cull_none
+		}
+		front_cw:        g_ff_state.front_face == 0x0900 // GL_CW
 	}
-	use_tex := ctx.texture_2d_enabled || (ctx.current_program != 0 && program_uses_texture(ctx))
-	mut tex_unit := 0
+	if ctx.depth_test_enabled || g_ff_state.depth_mask {
+		dbo, dpitch := unsafe { ensure_draw_depth_buffer(ctx, rt.width, rt.height) }
+		if dbo != unsafe { nil } {
+			state.depth_bo = dbo
+			state.depth_pitch = dpitch
+		}
+	}
+	mut use_tex := ctx.texture_2d_enabled
+	mut tex_unit := ctx.active_tex_unit
 	mut mask_unit := -1
+	mut array_texture := false
 	if ctx.current_program != 0 {
 		if prog := ctx.programs[ctx.current_program] {
+			use_tex = prog.uses_texture
+			tex_unit = 0
+			array_texture = prog.array_sampler.len != 0
+			state.alpha_cutout = prog.cutout_ref()
 			if prog.sampler_loc > 0 {
 				if su := prog.uniforms[prog.sampler_loc] {
-					if su.ivals[0] >= 0 && su.ivals[0] < 8 {
+					if su.ivals[0] >= 0 && su.ivals[0] < 16 {
 						tex_unit = int(su.ivals[0])
 					}
 				}
 			}
 			if prog.uses_mask && prog.mask_sampler_loc > 0 {
 				if mu := prog.uniforms[prog.mask_sampler_loc] {
-					if mu.ivals[0] >= 0 && mu.ivals[0] < 8 {
+					if mu.ivals[0] >= 0 && mu.ivals[0] < 16 {
 						mask_unit = int(mu.ivals[0])
 					}
 				}
 			}
 		}
 	}
-	tex_id := if ctx.bound_textures_2d[tex_unit] != 0 {
-		ctx.bound_textures_2d[tex_unit]
+	tex_id := if array_texture {
+		ctx.bound_textures_array[tex_unit]
 	} else {
-		ctx.bound_texture_2d
+		ctx.bound_textures_2d[tex_unit]
 	}
 	if use_tex && tex_id != 0 {
 		if t := ctx.textures[tex_id] {
@@ -1394,11 +1662,18 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 				state.tex_bo = &t.bo
 				state.tex_width = u32(t.width)
 				state.tex_height = u32(t.height)
+				state.tex_layers = if array_texture { u32(t.layers) } else { u32(0) }
 				state.tex_pitch = t.pitch
 				state.tex_format = t.hw_format
 				state.tex_scs = t.hw_scs
 				state.tex_linear = t.mag_linear || t.min_linear
-				state.tex_clamp = t.clamp_s
+				state.tex_clamp_s = t.clamp_s
+				state.tex_clamp_t = t.clamp_t
+				if sampler := ctx.samplers[ctx.bound_samplers[tex_unit]] {
+					state.tex_linear = sampler.mag_linear || sampler.min_linear
+					state.tex_clamp_s = sampler.clamp_s
+					state.tex_clamp_t = sampler.clamp_t
+				}
 			}
 		}
 	}
@@ -1420,9 +1695,86 @@ fn submit_primitives(mut ctx Context, mode u32, raw []GlVertex) {
 			}
 		}
 	}
-	gen9.enqueue_triangles_state(&g_current_display.mgr, rt.bo, u32(rt.width), u32(rt.height), rt.pitch, state, verts) or {
-		set_gl_error(gl_out_of_memory)
+	if !state.textured || state.masked {
+		state.alpha_cutout = 0
 	}
+	mgr := &g_current_display.mgr
+	vbo := gen9.reserve_batch_space(mgr, rt.bo, tri_count, state.textured,
+		if state.tex_bo != unsafe { nil } { state.tex_bo.ptr } else { unsafe { nil } }, state.masked,
+		if state.mask_bo != unsafe { nil } { state.mask_bo.ptr } else { unsafe { nil } }) or {
+		set_gl_error(gl_out_of_memory)
+		return
+	}
+	unsafe {
+		mut dst := &f32(vbo)
+		mut o := 0
+		if stream.count > 0 {
+			stream_triangles(ctx, stream, vbo, tri_count, array_texture)
+		} else if mode == gl_triangles {
+			for i in 0 .. tri_count {
+				rv := raw[i]
+				if fixed_transform {
+					x, y, z, w := transform_vec4(mvp, rv.x, rv.y, rv.z, rv.w)
+					dst[o + 0] = x
+					dst[o + 1] = y
+					dst[o + 2] = z
+					dst[o + 3] = w
+				} else {
+					dst[o + 0] = rv.x
+					dst[o + 1] = rv.y
+					dst[o + 2] = rv.z
+					dst[o + 3] = rv.w
+				}
+				dst[o + 4] = rv.r
+				dst[o + 5] = rv.g
+				dst[o + 6] = rv.b
+				dst[o + 7] = rv.a
+				dst[o + 8] = rv.u
+				dst[o + 9] = rv.v
+				dst[o + 10] = if array_texture { rv.layer } else { rv.u2 }
+				dst[o + 11] = rv.v2
+				o += 12
+			}
+		} else {
+			// GL_QUADS -> two triangles per quad.
+			quads := raw.len / 4
+			for q in 0 .. quads {
+				base := q * 4
+				mut tv := [4][4]f32{}
+				for k in 0 .. 4 {
+					rv := raw[base + k]
+					if fixed_transform {
+						tx, ty, tz, tw := transform_vec4(mvp, rv.x, rv.y, rv.z, rv.w)
+						tv[k] = [tx, ty, tz, tw]!
+					} else {
+						tv[k] = [rv.x, rv.y, rv.z, rv.w]!
+					}
+				}
+				for e in [0, 1, 2, 0, 2, 3]! {
+					v := tv[e]
+					dst[o + 0] = v[0]
+					dst[o + 1] = v[1]
+					dst[o + 2] = v[2]
+					dst[o + 3] = v[3]
+					dst[o + 4] = raw[base + e].r
+					dst[o + 5] = raw[base + e].g
+					dst[o + 6] = raw[base + e].b
+					dst[o + 7] = raw[base + e].a
+					dst[o + 8] = raw[base + e].u
+					dst[o + 9] = raw[base + e].v
+					dst[o + 10] = if array_texture { raw[base + e].layer } else { raw[base + e].u2 }
+					dst[o + 11] = raw[base + e].v2
+					o += 12
+				}
+			}
+		}
+	}
+	gen9.enqueue_triangles_prepared(mgr, rt.bo, u32(rt.width), u32(rt.height), rt.pitch, state, tri_count) or {
+		C.mv_trace(c'submit FAILED: %s', trace_str(err.msg()))
+		set_gl_error(gl_out_of_memory)
+		return
+	}
+	C.mv_trace(c'submit ok: enqueued')
 }
 
 @[export: 'glDrawArrays']
@@ -1446,29 +1798,24 @@ pub fn mv_gl_draw_arrays(mode u32, first i32, count i32) {
 	vao := current_vao(ctx)
 	use_prog := ctx.current_program != 0 && vao.attribs[0].enabled
 	if !use_prog && !ctx.va_vertex_enabled {
+		C.mv_trace(c'drawArrays: no vertex source (prog=%d attr0=%d va=%d)',
+			int(ctx.current_program), int(vao.attribs[0].enabled), int(ctx.va_vertex_enabled))
 		return
 	}
+	if use_prog && mode == gl_triangles && C.mv_trace_enabled() == 0 {
+		submit_draw(mut ctx, mode, []GlVertex{}, TriangleStream{ count: int(count), first: int(first) })
+		return
+	}
+	ds := resolve_draw_program(ctx, vao)
 	mut raw := []GlVertex{cap: int(count)}
 	for i in 0 .. int(count) {
 		if use_prog {
-			raw << read_program_vertex(ctx, vao, int(first) + i)
+			raw << read_program_vertex(ctx, vao, int(first) + i, ds)
 		} else {
 			raw << read_va_vertex(ctx, int(first) + i)
 		}
 	}
-	if mode == gl_triangles || mode == gl_quads {
-		submit_primitives(mut ctx, mode, raw)
-	} else if is_line_or_point {
-		tris := expand_lines_or_points(ctx, mode, raw)
-		if tris.len >= 3 {
-			submit_primitives(mut ctx, gl_triangles, tris)
-		}
-	} else {
-		tris := expand_topology_to_triangles(mode, raw)
-		if tris.len >= 3 {
-			submit_primitives(mut ctx, gl_triangles, tris)
-		}
-	}
+	submit_vertex_array(mut ctx, mode, raw)
 }
 
 @[export: 'glBegin']

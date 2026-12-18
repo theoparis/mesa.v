@@ -10,27 +10,38 @@ struct Config {}
 struct Display {
 mut:
 	initialized bool
-	fd          int
-	owns_fd     bool
-	kms         &drm.KmsDisplay = unsafe { nil }
-	mgr         drm.Bufmgr
-	mgr_valid   bool
+	// Number of outstanding eglInitialize calls on this process-wide display.
+	// Several users in one process (glamor on multiple screens, GLX, clients)
+	// each eglInitialize the same display; eglTerminate only releases the
+	// bufmgr once the last one is gone.
+	init_count    int
+	fd            int
+	owns_fd       bool
+	kms           &drm.KmsDisplay = unsafe { nil }
+	x11_display   voidptr
+	swap_interval int = 1
+	mgr           drm.Bufmgr
+	mgr_valid     bool
 }
 
 @[heap]
 struct Surface {
 mut:
-	display   &Display
-	width     int
-	height    int
-	pitch     u32
-	is_bgra   bool
-	is_window bool
-	buffer    drm.Buffer
-	buffers   [2]drm.Buffer
-	fb_ids    [2]u32
-	back_idx  int
-	kms       &drm.KmsDisplay = unsafe { nil }
+	display     &Display
+	width       int
+	height      int
+	pitch       u32
+	is_bgra     bool
+	is_window   bool
+	buffer      drm.Buffer
+	buffers     [2]drm.Buffer
+	fb_ids      [2]u32
+	back_idx    int
+	kms         &drm.KmsDisplay = unsafe { nil }
+	x11_win     voidptr
+	depth_bo    drm.Buffer
+	has_depth   bool
+	depth_pitch u32
 }
 
 fn (s &Surface) active_buffer() &drm.Buffer {
@@ -46,6 +57,7 @@ mut:
 	id            u32
 	width         int
 	height        int
+	layers        int
 	pitch         u32
 	bpp           u32
 	hw_format     u32
@@ -61,18 +73,19 @@ mut:
 
 struct GlVertex {
 pub mut:
-	x  f32
-	y  f32
-	z  f32
-	w  f32
-	r  f32
-	g  f32
-	b  f32
-	a  f32
-	u  f32
-	v  f32
-	u2 f32
-	v2 f32
+	x     f32
+	y     f32
+	z     f32
+	w     f32
+	r     f32
+	g     f32
+	b     f32
+	a     f32
+	u     f32
+	v     f32
+	u2    f32
+	v2    f32
+	layer f32
 }
 
 fn identity_mat4() [16]f32 {
@@ -101,6 +114,13 @@ struct Framebuffer {
 mut:
 	id           u32
 	color_tex_id u32
+	color_rbo_id u32
+	depth_rbo_id u32
+	depth_bo     drm.Buffer
+	has_depth    bool
+	depth_pitch  u32
+	depth_w      int
+	depth_h      int
 }
 
 @[heap]
@@ -167,34 +187,74 @@ mut:
 	uniforms          map[i32]&UniformValue
 	next_uniform      i32 = 1
 	uses_texture      bool
+	array_sampler     string
+	alpha_cutout      AlphaCutout
 	solid_fg_loc      i32 = -1
 	v_matrix_loc      i32 = -1
 	fill_offset_loc   i32 = -1
 	fill_size_inv_loc i32 = -1
 	sampler_loc       i32 = -1
 	mask_sampler_loc  i32 = -1
+	vp_matrix_loc     i32 = -1
+	offset_loc        i32 = -1
+	u_size_loc        i32 = -1
+	tex_sampler_loc   i32 = -1
 	uses_mask         bool
 	atlas_dim_inv     f32 = 1.0
 }
 
 @[heap]
+struct SamplerObject {
+mut:
+	id         u32
+	min_linear bool
+	mag_linear bool
+	clamp_s    bool = true
+	clamp_t    bool = true
+}
+
+@[heap]
+struct RenderbufferObject {
+mut:
+	id     u32
+	width  int
+	height int
+	format u32
+	// Set by glEGLImageTargetRenderbufferStorageOES: the renderbuffer renders
+	// into the EGLImage's BO instead of a texture-backed FBO.
+	has_bo    bool
+	bo        drm.Buffer
+	pitch     u32
+	hw_format u32
+	hw_scs    u32
+	is_bgra   bool
+	bpp       u32
+}
+
+@[heap]
 struct Context {
 mut:
-	viewport [4]int
-	scissor  [4]int
+	gl_profile_mask  i32 = 2 // GL_CONTEXT_COMPATIBILITY_PROFILE_BIT
+	gl_context_flags i32
+	viewport         [4]int
+	scissor          [4]int
 	// scissor_test_enabled mirrors glEnable(GL_SCISSOR_TEST).
-	scissor_test_enabled bool
-	blend_enabled        bool
-	blend_src            u32
-	blend_dst            u32
-	blend_src_alpha      u32
-	blend_dst_alpha      u32
-	texture_2d_enabled   bool
-	active_tex_unit      int
-	bound_textures_2d    [8]u32
-	bound_texture_2d     u32
-	next_texture_id      u32
-	textures             map[u32]&Texture
+	scissor_test_enabled   bool
+	blend_enabled          bool
+	blend_src              u32
+	blend_dst              u32
+	blend_src_alpha        u32
+	blend_dst_alpha        u32
+	depth_test_enabled     bool
+	cull_face_enabled      bool
+	polygon_offset_enabled bool
+	texture_2d_enabled     bool
+	active_tex_unit        int
+	bound_textures_2d      [16]u32
+	bound_textures_array   [16]u32
+	bound_texture_2d       u32
+	next_texture_id        u32
+	textures               map[u32]&Texture
 	// FBOs
 	next_fbo_id    u32 = 1
 	bound_draw_fbo u32
@@ -218,7 +278,16 @@ mut:
 	current_program     u32
 	color_mask          [4]bool = [true, true, true, true]!
 	unpack_row_length   int
+	unpack_skip_rows    int
+	unpack_skip_pixels  int
 	pack_row_length     int
+	next_sampler_id     u32 = 1
+	samplers            map[u32]&SamplerObject
+	bound_samplers      [16]u32
+	next_rbo_id         u32 = 1
+	rbos                map[u32]&RenderbufferObject
+	bound_rbo           u32
+	bound_uniform_buf   u32
 	clear_color         [4]f32
 	color               [4]f32
 	texcoord            [2]f32
@@ -234,6 +303,7 @@ mut:
 	va_vertex_type      u32
 	va_vertex_stride    i32
 	va_vertex_ptr       voidptr
+	va_vertex_buffer    u32
 	va_color_enabled    bool
 	va_color_size       i32
 	va_color_type       u32
@@ -271,6 +341,10 @@ fn new_gl_context() &Context {
 		shaders:          map[u32]&ShaderObject{}
 		programs:         map[u32]&ProgramObject{}
 		color_mask:       [true, true, true, true]!
+		next_sampler_id:  1
+		samplers:         map[u32]&SamplerObject{}
+		next_rbo_id:      1
+		rbos:             map[u32]&RenderbufferObject{}
 		pack_alignment:   4
 		unpack_alignment: 4
 		matrix_mode:      0x1700 // GL_MODELVIEW

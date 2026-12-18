@@ -15,6 +15,12 @@
 #define APIENTRYP APIENTRY *
 #endif
 
+/* glcorearb.h only declares entry points when this is set; without it
+ * clients that include <GL/gl.h> (rather than glext.h) get implicit
+ * declarations for glGetString and friends. */
+#ifndef GL_GLEXT_PROTOTYPES
+#define GL_GLEXT_PROTOTYPES 1
+#endif
 #include <GL/glcorearb.h>
 
 #ifdef __cplusplus
